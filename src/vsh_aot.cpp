@@ -1,5 +1,6 @@
 #include "vsh_aot.h"
 #include "vsh_prx.h"
+#include "vsh_fs.h"
 #include "ppu_recomp.h"
 
 #include <algorithm>
@@ -50,6 +51,7 @@ struct Dispatch {
     bool shutting_down{};
     unsigned completed_constructors{};
     VshPrxRegistry prx{};
+    VshFs fs{};
     std::mutex execution;
     std::condition_variable changed;
     uint64_t next_wait_order{};
@@ -407,22 +409,46 @@ extern "C" void lv2_syscall(ppu_context *ctx)
             std::printf("LV2 486 failed at 0x%08" PRIx64 ": 0x%08" PRIx64 "\n",
                         ctx->cia, ctx->gpr[3]);
         break;
-    case 497: {
-        char path[1024]{};
-        for (size_t i = 0; i + 1 < sizeof path; ++i) {
-            const auto *byte = guest_span(active->memory, ctx->gpr[3] + i, 1, false);
-            if (!byte) {
-                path[0] = '\0';
-                break;
-            }
-            if (!*byte)
-                break;
-            path[i] = static_cast<char>(*byte);
-        }
-        std::printf("LV2 497 load PRX %s (container 0x%08" PRIx64 ", flags 0x%" PRIx64 ")\n",
-                    path[0] ? path : "<unreadable guest path>", ctx->gpr[4], ctx->gpr[5]);
-        vsh_aot_stop(ctx, ctx->cia, "PRX loading required");
-    }
+    case 481:
+    case 482:
+        ctx->gpr[3] = active->prx.boot_utility_lifecycle(active->memory, ctx->gpr[3],
+                                                        ctx->gpr[5], number == 481);
+        if (ctx->gpr[3] == UINT32_C(0x80010003))
+            vsh_aot_stop(ctx, ctx->cia, "PRX lifecycle handling required");
+        break;
+    case 483:
+        ctx->gpr[3] = active->prx.unload_boot_utility(active->memory, ctx->gpr[3], ctx->gpr[4]);
+        break;
+    case 497:
+        ctx->gpr[3] = active->prx.load_boot_utility(active->memory, active->lv2, &ctx->gpr[3]);
+        if (ctx->gpr[3] == UINT32_C(0x80010003))
+            vsh_aot_stop(ctx, ctx->cia, "PRX loading required");
+        break;
+    case 801:
+        ctx->gpr[3] = VshFs::log_open_file(active->memory, ctx->gpr[3], ctx->gpr[4]);
+        if (ctx->gpr[3] == UINT32_C(0x80010003))
+            vsh_aot_stop(ctx, ctx->cia, "guest file open required");
+        break;
+    case 805:
+        ctx->gpr[3] = active->fs.open_directory(active->memory, ctx->gpr[3], ctx->gpr[4]);
+        if (ctx->gpr[3] == UINT32_C(0x80010003))
+            vsh_aot_stop(ctx, ctx->cia, "guest filesystem mount required");
+        break;
+    case 806:
+        ctx->gpr[3] = active->fs.read_directory(active->memory, object, ctx->gpr[4], ctx->gpr[5]);
+        break;
+    case 807:
+        ctx->gpr[3] = active->fs.close_directory(object);
+        break;
+    case 817:
+        ctx->gpr[3] = VshFs::control(active->memory, object, static_cast<uint32_t>(ctx->gpr[4]),
+                                    ctx->gpr[5], ctx->gpr[6]);
+        break;
+    case 837:
+        ctx->gpr[3] = active->fs.mount_request(active->memory, &ctx->gpr[3]);
+        if (ctx->gpr[3] == UINT32_C(0x80010003))
+            vsh_aot_stop(ctx, ctx->cia, "guest filesystem mount syscall required");
+        break;
     default:
         ctx->gpr[3] = lv2_boot_call(active->lv2, active->memory, ctx->cia,
                                    ctx->gpr[11], &ctx->gpr[3]);
@@ -492,13 +518,18 @@ static void dispatch(Dispatch *state, uint32_t address)
             worker.host.join();
 }
 
-extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *lv2)
+extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *lv2,
+                            const char *flash2_root, const char *flash3_root)
 {
     if (!vsh_aot_verify_image(image)) {
         std::fputs("VSH executable differs from the generated startup code\n", stderr);
         return false;
     }
     Dispatch state{.main = {}, .workers = {}, .memory = image, .lv2 = lv2};
+    if (!state.fs.configure(flash2_root, flash3_root)) {
+        std::fputs("Cannot use the supplied guest flash directories\n", stderr);
+        return false;
+    }
     active = &state;
     current = &state.main;
     current->id = LV2_BOOT_MAIN_PPU_ID;

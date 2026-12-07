@@ -13,6 +13,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf", type=Path)
     parser.add_argument("--sdk", required=True, type=Path)
+    parser.add_argument("--boot-utility-elf", type=Path, help="include the verified libfs_utility2 module")
     parser.add_argument("--output", type=Path, default=ROOT / "work" / "vsh-aot")
     parser.add_argument("--zig", help="path to Zig for native or cross builds")
     parser.add_argument("--target", choices=("x86_64-windows-gnu",), help="cross target for Zig")
@@ -28,6 +29,7 @@ def main():
     subprocess.run([
         sys.executable, str(ROOT / "tools" / "vsh_lift.py"), str(args.elf),
         "--sdk", str(sdk), "--output", str(output),
+        *(["--boot-utility-elf", str(args.boot_utility_elf)] if args.boot_utility_elf else []),
         *(argument for address in args.expand for argument in ("--expand", address)),
     ], check=True)
 
@@ -53,6 +55,7 @@ def main():
         "-std=gnu++20", "-O2", "-DPPU_NO_INLINE_LOADS", "-DPPU_NO_INLINE_STORES",
         "-I", str(ROOT / "src"), "-I", str(output), "-I", str(sdk / "runtime" / "ppu"),
         str(ROOT / "src" / "vsh_aot.cpp"), str(ROOT / "src" / "vsh_prx.cpp"),
+        str(ROOT / "src" / "vsh_fs.cpp"),
         str(output / "ppu_recomp.cpp"), *objects,
         "-o", str(executable),
     ], check=True)

@@ -67,6 +67,12 @@ struct lv2_memory_container {
     uint32_t allocated;
 };
 
+struct lv2_user_allocation {
+    uint32_t base;
+    uint32_t size;
+    struct lv2_memory_container *container;
+};
+
 struct lv2_ppu_thread {
     uint32_t entry;
     uint32_t toc;
@@ -101,6 +107,8 @@ struct lv2_boot {
     uint32_t next_stack;
     uint32_t memory_committed;
     uint32_t next_allocation;
+    struct lv2_user_allocation user_allocations[GUEST_REGION_COUNT];
+    size_t user_allocation_count;
 };
 
 #define LV2_BOOT_MAIN_PPU_ID UINT32_C(0x01000000)
@@ -115,6 +123,7 @@ struct lv2_mutex *lv2_boot_get_mutex(struct lv2_boot *lv2, uint32_t id);
 const struct lv2_condition *lv2_boot_get_condition(const struct lv2_boot *lv2, uint32_t id);
 uint32_t lv2_boot_change_mutex(struct lv2_mutex *mutex, uint32_t thread_id, bool lock);
 
+struct lv2_memory_container *lv2_boot_get_container(struct lv2_boot *lv2, uint32_t id);
 uint32_t lv2_boot_create_ppu_thread(struct lv2_boot *lv2, struct guest_image *memory,
                                    const uint64_t args[8]);
 const struct lv2_ppu_thread *lv2_boot_get_ppu_thread(const struct lv2_boot *lv2, uint32_t id);

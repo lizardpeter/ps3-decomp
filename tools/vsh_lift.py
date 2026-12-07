@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Lift the next retail 4.93 VSH startup functions to native C++."""
 import argparse
+import hashlib
 from collections import deque
 from pathlib import Path
 import re
+import struct
 import sys
 
-from vsh_audit import Image, VSH_SHA256
+from vsh_audit import EXPORTS, Image, VSH_SHA256, libraries
+from vsh_modules import BOOT_UTILITY, BOOT_UTILITY_SHA256, boot_utility_layout, ds_relocations
 
 RANGES = (
     (0x010200, 0x01022C),  # Dispatch executable constructors.
@@ -68,6 +71,70 @@ RANGES = (
     (0x615D4C, 0x615D60),  # Read a nonzero guest timebase value.
     (0x634E48, 0x634EE4),  # Allocate the shell arena.
 )
+
+
+class LiftImage:
+    def __init__(self, vsh, module, base, data):
+        self.vsh = vsh
+        self.base = base
+        self.data = data
+        start, size = module.text_extent()
+        self.executable_sections = [*vsh.executable_sections, (base + start, base + start + size)]
+
+    def read(self, address, size):
+        offset = address - self.base
+        if 0 <= offset and offset + size <= len(self.data):
+            return self.data[offset:offset + size]
+        return self.vsh.read(address, size)
+
+    def u32s(self, address, count):
+        return struct.unpack(f">{count}I", self.read(address, count * 4))
+
+
+def boot_utility_source(module, base, data, layout):
+    exports, export_size, imports, import_size, lifecycle = layout
+    rows = [
+        "    " + ", ".join(f"0x{byte:02x}" for byte in data[i:i + 16]) + ","
+        for i in range(0, len(data), 16)
+    ]
+    segments = ", ".join(f"{{0x{base + address:08x}u, {size}u}}"
+                         for _, address, _, size in module.loads)
+    return (
+        "\nconst BootUtilityImage *vsh_aot_boot_utility() {\n"
+        "    static constexpr uint8_t bytes[] = {\n"
+        + "\n".join(rows) + "\n    };\n"
+        f"    static constexpr BootUtilityImage image{{bytes, 0x{base:08x}u, {{{segments}}},\n"
+        f"        0x{exports:08x}u, {export_size}u, 0x{imports:08x}u, {import_size}u, "
+        f"{lifecycle['start']['descriptor']}u, {lifecycle['stop']['descriptor']}u}};\n"
+        "    return &image;\n}\n"
+    )
+
+
+def prepare_boot_utility(vsh, path, prx_type):
+    module = prx_type(path)
+    if hashlib.sha256(module.data).hexdigest() != BOOT_UTILITY_SHA256:
+        raise ValueError("libfs_utility2 ELF differs from the retail 4.93 boot utility")
+    _, base = BOOT_UTILITY
+    if len(module.loads) != 2:
+        raise ValueError("expected text and data segments in libfs_utility2")
+    data, _ = ds_relocations(module, base)
+    layout = boot_utility_layout(module, data, base)
+    _, _, module_exports, module_imports = module.parse_modinfo(data, base)
+    image = LiftImage(vsh, module, base, data)
+    entries = {
+        image.u32s(int(descriptor, 16), 1)[0]
+        for library in module_exports.values()
+        for descriptor in library.values()
+    }
+    imports = {(library, int(nid, 16)) for library, nids in module_imports.items() for nid in nids}
+    providers = {
+        (library["library"], int(entry["nid"], 16)): int(entry["target"], 16)
+        for library in libraries(vsh, EXPORTS)
+        for entry in library["entries"]
+        if entry["kind"] == "function"
+    }
+    entries.update(vsh.u32s(providers[key], 1)[0] for key in imports)
+    return image, entries, boot_utility_source(module, base, data, layout)
 
 
 def branch_successors(address, word):
@@ -145,6 +212,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf", type=Path)
     parser.add_argument("--sdk", required=True, type=Path)
+    parser.add_argument("--boot-utility-elf", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--expand", type=lambda value: int(value, 0), action="append", default=[],
                         help="include direct control flow of an additional guest entry")
@@ -173,6 +241,8 @@ def main():
     }
     # Follow worker startup separately so its graph cannot consume the constructor budget.
     worker_entries = {0x0C51E4, 0x352970, 0x352E2C, 0x42C864, *args.expand}
+    if args.boot_utility_elf:
+        worker_entries.update((0x3688B4, 0x624740, 0x625C88, 0x625CDC))
     seeds = [*sorted(startup_entries), *constructors[:24]]
     blocks = discover_blocks(image, RANGES, seeds, 14000)
     for start in range(24, len(constructors), 40):
@@ -188,6 +258,13 @@ def main():
     ]
     blocks.extend(discover_blocks(image, ranges, continuations, 12000))
     ranges = sorted([*RANGES, *blocks])
+    utility_source = "\nconst BootUtilityImage *vsh_aot_boot_utility() { return nullptr; }\n"
+    vsh_ranges = ranges
+    utility_entries = set()
+    if args.boot_utility_elf:
+        from lift_prx import Prx
+        image, utility_entries, utility_source = prepare_boot_utility(image, args.boot_utility_elf, Prx)
+        ranges = sorted([*vsh_ranges, *discover_blocks(image, vsh_ranges, sorted(utility_entries), 15000)])
     lifter = CheckedLifter()
     lifter.function_entries = {start for start, _ in ranges}
     instructions = [
@@ -210,7 +287,7 @@ def main():
         continuations = {
             function.fallthrough_to for function in lifter.functions if function.fallthrough_to
         }
-        refs = (lifter.call_targets | lifter.branch_targets | continuations | startup_entries | worker_entries) - emitted
+        refs = (lifter.call_targets | lifter.branch_targets | continuations | startup_entries | worker_entries | utility_entries) - emitted
         entries = [
             (target, end) for target in sorted(refs)
             for start, end in ranges if start < target < end
@@ -226,7 +303,7 @@ def main():
     code = lifter.emit_source()
     code = code.replace(
         '#include "ppu_recomp.h"',
-        '#include "ppu_recomp.h"\n#include "vsh_aot.h"\n'
+        '#include "ppu_recomp.h"\n#include "vsh_aot.h"\n#include "vsh_prx.h"\n'
         'extern "C" [[noreturn]] void vsh_aot_stop(ppu_context*, uint64_t, const char*);',
         1,
     )
@@ -243,7 +320,7 @@ def main():
     checks = [
         f"        {{0x{start:08x}u, 0x{end-start:x}u, "
         f"UINT64_C(0x{fingerprint(image.read(start, end-start)):016x})}},"
-        for start, end in ranges
+        for start, end in vsh_ranges
     ]
     code += '\nextern "C" bool vsh_aot_verify_image(guest_image* image) {\n'
     code += '    static constexpr struct { uint32_t address, size; uint64_t hash; } ranges[] = {\n'
@@ -254,6 +331,7 @@ def main():
         "            return false;\n"
         "    return true;\n}\n"
     )
+    code += utility_source
     args.output.mkdir(parents=True, exist_ok=True)
     lifter.write_if_changed(str(args.output / "ppu_recomp.h"), header)
     lifter.write_if_changed(str(args.output / "ppu_recomp.cpp"), code)

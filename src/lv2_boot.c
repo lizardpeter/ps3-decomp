@@ -328,6 +328,12 @@ static uint32_t memory_container_create(struct lv2_boot *lv2, struct guest_image
     return 0;
 }
 
+struct lv2_memory_container *lv2_boot_get_container(struct lv2_boot *lv2, uint32_t id)
+{
+    const uint32_t index = id - memory_container_id_base;
+    return index < lv2->container_count ? &lv2->containers[index] : NULL;
+}
+
 static uint32_t memory_allocate(struct lv2_boot *lv2, struct guest_image *memory,
                                 uint64_t size, uint64_t flags, uint64_t out,
                                 struct lv2_memory_container *container)
@@ -343,10 +349,25 @@ static uint32_t memory_allocate(struct lv2_boot *lv2, struct guest_image *memory
                                          : memory_pool_size - lv2->memory_committed;
     if (size > available)
         return CELL_ENOMEM;
-    const uint64_t base = ((uint64_t)lv2->next_allocation + page_size - 1) & ~(uint64_t)(page_size - 1);
+    const uint64_t mask = (uint64_t)page_size - 1;
+    uint64_t base = ((uint64_t)lv2->next_allocation + mask) & ~mask;
+    size_t index = 0;
+    while (index < memory->count && base < memory_address_limit) {
+        const struct guest_region *region = &memory->regions[index++];
+        const uint64_t end = (uint64_t)region->base + region->size;
+        if (base < end && base + size > region->base) {
+            base = (end + mask) & ~mask;
+            index = 0;
+        }
+    }
     if (base >= memory_address_limit || size > memory_address_limit - base
+        || lv2->user_allocation_count == GUEST_REGION_COUNT
         || !guest_map(memory, (uint32_t)base, (uint32_t)size, true))
         return CELL_ENOMEM;
+
+    lv2->user_allocations[lv2->user_allocation_count++] = (struct lv2_user_allocation){
+        (uint32_t)base, (uint32_t)size, container,
+    };
 
     if (container)
         container->allocated += (uint32_t)size;
@@ -356,6 +377,27 @@ static uint32_t memory_allocate(struct lv2_boot *lv2, struct guest_image *memory
     guest_write(memory, out, 4, base);
     printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx64 " (%" PRIu64 " bytes)\n", out, base, size);
     return 0;
+}
+
+static uint32_t memory_free(struct lv2_boot *lv2, struct guest_image *memory, uint32_t base)
+{
+    for (size_t index = 0; index < lv2->user_allocation_count; ++index) {
+        const struct lv2_user_allocation allocation = lv2->user_allocations[index];
+        if (allocation.base != base)
+            continue;
+        if (!guest_unmap(memory, base))
+            return CELL_EINVAL;
+        if (allocation.container)
+            allocation.container->allocated -= allocation.size;
+        else
+            lv2->memory_committed -= allocation.size;
+        lv2->user_allocations[index] = lv2->user_allocations[--lv2->user_allocation_count];
+        if (base < lv2->next_allocation)
+            lv2->next_allocation = base;
+        printf("  Freed %" PRIu32 " bytes at 0x%08" PRIx32 "\n", allocation.size, base);
+        return 0;
+    }
+    return CELL_EINVAL;
 }
 
 uint32_t lv2_boot_create_ppu_thread(struct lv2_boot *lv2, struct guest_image *memory,
@@ -499,12 +541,15 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 348:
         puts(" sys_memory_allocate");
         return memory_allocate(lv2, memory, args[0], args[1], args[2], NULL);
+    case 349:
+        puts(" sys_memory_free");
+        return memory_free(lv2, memory, (uint32_t)args[0]);
     case 350: {
         puts(" sys_memory_allocate_from_container");
-        const uint32_t index = (uint32_t)args[1] - memory_container_id_base;
-        if (index >= lv2->container_count)
+        struct lv2_memory_container *container = lv2_boot_get_container(lv2, (uint32_t)args[1]);
+        if (!container)
             return CELL_ESRCH;
-        return memory_allocate(lv2, memory, args[0], args[2], args[3], &lv2->containers[index]);
+        return memory_allocate(lv2, memory, args[0], args[2], args[3], container);
     }
     case 380:
         puts(" sys_sm_get_params (standalone defaults)");

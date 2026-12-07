@@ -72,6 +72,33 @@ def ds_relocations(prx, base):
     return bytes(fixed), counts
 
 
+def boot_utility_layout(module, data, base):
+    """Return the regular export/import ranges and the module lifecycle descriptors."""
+    toc, export_start, export_end, import_start, import_end = struct.unpack_from(
+        ">5I", module.data, module.modinfo_off + 0x20)
+    if not 0 <= export_start < export_end <= import_start <= import_end <= len(data):
+        raise ValueError("invalid boot utility table ranges")
+    stride, attributes = data[export_start], struct.unpack_from(">H", data, export_start + 4)[0]
+    if stride != 0x1c or attributes != 0x8000:
+        raise ValueError("unexpected boot utility lifecycle library")
+    _, _, exports, _ = module.parse_modinfo(data, base)
+    text_address, text_size = module.text_extent()
+    lifecycle = {}
+    for role, nid in (("start", "0xBC9A0086"), ("stop", "0xAB779874")):
+        descriptor = int(exports["!syslib"][nid], 16)
+        offset = descriptor - base
+        if offset < 0 or offset + 8 > len(data):
+            raise ValueError(f"invalid boot utility {role} descriptor")
+        code, entry_toc = struct.unpack_from(">II", data, offset)
+        if (code % 4 or not base + text_address <= code < base + text_address + text_size
+                or entry_toc != base + toc):
+            raise ValueError(f"invalid boot utility {role} entry or TOC")
+        lifecycle[role] = {"descriptor": hex(descriptor), "entry": hex(code), "toc": hex(entry_toc)}
+    export_start += stride
+    return (base + export_start, export_end - export_start,
+            base + import_start, import_end - import_start, lifecycle)
+
+
 def make_manifest(vsh, inputs, output, prx_type, boot_utility=None):
     with vsh.open("rb") as handle:
         shell = Image(handle, VSH_SHA256)
@@ -98,19 +125,7 @@ def make_manifest(vsh, inputs, output, prx_type, boot_utility=None):
             "relocations": counts, "exports": exports, "imports": imports,
         }
         if name == BOOT_UTILITY[0]:
-            text_address, text_size = module.text_extent()
-            entry["lifecycle"] = {}
-            for role, nid in (("start", "0xBC9A0086"), ("stop", "0xAB779874")):
-                descriptor = int(exports["!syslib"][nid], 16)
-                offset = descriptor - base
-                if offset < 0 or offset + 8 > len(data):
-                    raise ValueError(f"invalid boot utility {role} descriptor")
-                code, entry_toc = struct.unpack_from(">II", data, offset)
-                if (code % 4 or not base + text_address <= code < base + text_address + text_size
-                        or entry_toc != base + toc):
-                    raise ValueError(f"invalid boot utility {role} entry or TOC")
-                entry["lifecycle"][role] = {"descriptor": hex(descriptor), "entry": hex(code),
-                                            "toc": hex(entry_toc)}
+            *_, entry["lifecycle"] = boot_utility_layout(module, data, base)
         runtime.append((name, base, data, entry))
         for library, entries in exports.items():
             if library != "!syslib":

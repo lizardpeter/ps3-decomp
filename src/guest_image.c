@@ -32,6 +32,18 @@ bool guest_map(struct guest_image *image, uint32_t address, uint32_t size, bool 
     return true;
 }
 
+bool guest_unmap(struct guest_image *image, uint32_t address)
+{
+    for (size_t index = 0; index < image->count; ++index) {
+        if (image->regions[index].base != address)
+            continue;
+        free(image->regions[index].data);
+        image->regions[index] = image->regions[--image->count];
+        return true;
+    }
+    return false;
+}
+
 void guest_release(struct guest_image *image)
 {
     for (size_t index = 0; index < image->count; ++index)

@@ -42,7 +42,14 @@ python tools/build_vsh.py work/vsh.elf --sdk /path/to/ps3recomp
 
 On Windows, add `--zig zig` to the build command and run `work/vsh-aot/ps3-vsh-boot.exe`. To cross-build a Windows executable, also pass `--target x86_64-windows-gnu`.
 
-The current build completes all 172 original VSH constructors, registers the shell libraries, runs the first eight PPU workers to their wait points, and reaches the load of `/dev_flash/sys/internal/libfs_utility2.sprx`. The build accepts repeated `--expand 0xADDRESS` arguments to include direct control flow from additional guest entry points. The interactive checkpoint requires the original XMB's first RSX frame and a visible selection change after host input reaches the guest pad path.
+The default build completes all 172 original VSH constructors, starts the first eight PPU workers, and reaches the first firmware module load request. To run that module, convert `dev_flash/sys/internal/libfs_utility2.sprx` to `work/libfs_utility2.elf` using the same SELF-to-ELF command above and include it in the build.
+
+```sh
+python tools/build_vsh.py work/vsh.elf --sdk /path/to/ps3recomp --boot-utility-elf work/libfs_utility2.elf
+./work/vsh-aot/ps3-vsh-boot work/vsh.elf --dev-flash2 /path/to/guest-flash2 --dev-flash3 /path/to/guest-flash3
+```
+
+The host maps the original utility, links its imports, and executes its start and stop routines. The optional `--dev-flash2` and `--dev-flash3` directories provide read-only directory enumeration. Two empty local directories are sufficient to reproduce the current boot checkpoint. The build accepts repeated `--expand 0xADDRESS` arguments to include additional guest entry points. Interactive boot still requires an original XMB RSX frame and a visible selection change after host input.
 
 ## Prepare the original XMB modules
 
@@ -52,7 +59,7 @@ Convert `explore_plugin.sprx`, `xmb_plugin.sprx`, `vshmain_ext.sprx`, and `vshma
 python tools/vsh_modules.py work/vsh.elf work --sdk /path/to/ps3recomp --output work/xmb-modules
 ```
 
-The output contains relocated module images and a JSON manifest of exports, candidate function bindings, and unresolved entries. To include the first VSH boot dependency, convert `dev_flash/sys/internal/libfs_utility2.sprx` to ELF and pass `--boot-utility-elf work/libfs_utility2.elf` to the same command. The bases in this report are chosen for offline preparation. Live module loading and binding remain pending.
+The output contains relocated module images and a JSON manifest of exports, candidate function bindings, and unresolved entries. To include the first VSH boot dependency, convert `dev_flash/sys/internal/libfs_utility2.sprx` to ELF and pass `--boot-utility-elf work/libfs_utility2.elf` to the same command. The four XMB module images are prepared offline. The first boot utility can also be included in the live host using the build command above.
 
 ## Run the standalone TLS checkpoint
 
