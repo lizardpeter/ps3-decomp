@@ -51,7 +51,8 @@ def main():
     subprocess.run([
         *cxx, *target, "-std=gnu++20", "-O2", "-DPPU_NO_INLINE_LOADS", "-DPPU_NO_INLINE_STORES",
         "-I", str(ROOT / "src"), "-I", str(output), "-I", str(sdk / "runtime" / "ppu"),
-        str(ROOT / "src" / "vsh_aot.cpp"), str(output / "ppu_recomp.cpp"), *objects,
+        str(ROOT / "src" / "vsh_aot.cpp"), str(ROOT / "src" / "vsh_prx.cpp"),
+        str(output / "ppu_recomp.cpp"), *objects,
         "-o", str(executable),
     ], check=True)
     print(executable)

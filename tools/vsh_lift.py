@@ -166,7 +166,13 @@ def main():
         image = Image(source, VSH_SHA256)
     constructors = constructor_targets(image)
     # The trace reached these helper entries through a call or an indirect branch.
-    seeds = [0x9a548, 0x9b870, 0x304118, *args.expand, *constructors[:24]]
+    startup_entries = {
+        0x09A548, 0x09B870, 0x0D3688, 0x2E2A50, 0x304118,
+        0x352884, 0x352898, 0x352958,
+        0x6021EC, 0x60265C, 0x602684, 0x604AB4, 0x617838,
+        *args.expand,
+    }
+    seeds = [*sorted(startup_entries), *constructors[:24]]
     blocks = discover_blocks(image, RANGES, seeds, 14000)
     for start in range(24, len(constructors), 40):
         blocks.extend(discover_blocks(image, (*RANGES, *blocks), constructors[start:start + 40], 8000))
@@ -193,7 +199,7 @@ def main():
         continuations = {
             function.fallthrough_to for function in lifter.functions if function.fallthrough_to
         }
-        refs = (lifter.call_targets | lifter.branch_targets | continuations | set(args.expand)) - emitted
+        refs = (lifter.call_targets | lifter.branch_targets | continuations | startup_entries) - emitted
         entries = [
             (target, end) for target in sorted(refs)
             for start, end in ranges if start < target < end

@@ -1,4 +1,5 @@
 #include "vsh_aot.h"
+#include "vsh_prx.h"
 #include "ppu_recomp.h"
 
 #include <cinttypes>
@@ -16,6 +17,7 @@ struct Dispatch {
     uint64_t stop_pc{};
     const char *reason{};
     unsigned completed_constructors{};
+    VshPrxRegistry prx{};
 };
 
 thread_local Dispatch *active;
@@ -95,8 +97,41 @@ extern "C" uint64_t ppu_timebase_now()
 
 extern "C" void lv2_syscall(ppu_context *ctx)
 {
-    ctx->gpr[3] = lv2_boot_call(active->lv2, active->memory, ctx->cia,
-                              ctx->gpr[11], &ctx->gpr[3]);
+    switch (ctx->gpr[11]) {
+    case 52:
+        ctx->gpr[3] = lv2_boot_create_ppu_thread(active->lv2, active->memory, &ctx->gpr[3]);
+        if (ctx->gpr[3])
+            std::printf("LV2 52 failed at 0x%08" PRIx64 ": 0x%08" PRIx64 "\n",
+                        ctx->cia, ctx->gpr[3]);
+        break;
+    case 53: {
+        const auto id = static_cast<uint32_t>(ctx->gpr[3]);
+        const auto *thread = lv2_boot_get_ppu_thread(active->lv2, id);
+        if (!thread) {
+            ctx->gpr[3] = UINT32_C(0x80010005);
+            break;
+        }
+        std::printf("LV2 53 requested start of PPU thread 0x%08" PRIx32 " (%s) at 0x%08" PRIx32 "\n",
+                    id, thread->name, thread->entry);
+        vsh_aot_stop(ctx, ctx->cia, "PPU worker scheduling required");
+    }
+    case 484:
+        ctx->gpr[3] = active->prx.register_module(active->memory, ctx->gpr[3], ctx->gpr[4]);
+        if (ctx->gpr[3])
+            std::printf("LV2 484 failed at 0x%08" PRIx64 ": 0x%08" PRIx64 "\n",
+                        ctx->cia, ctx->gpr[3]);
+        break;
+    case 486:
+        ctx->gpr[3] = active->prx.register_library(active->memory, ctx->gpr[3]);
+        if (ctx->gpr[3])
+            std::printf("LV2 486 failed at 0x%08" PRIx64 ": 0x%08" PRIx64 "\n",
+                        ctx->cia, ctx->gpr[3]);
+        break;
+    default:
+        ctx->gpr[3] = lv2_boot_call(active->lv2, active->memory, ctx->cia,
+                                   ctx->gpr[11], &ctx->gpr[3]);
+        break;
+    }
     if (ctx->gpr[3] == UINT32_C(0x80010003))
         vsh_aot_stop(ctx, ctx->cia, "unimplemented LV2 syscall");
 }

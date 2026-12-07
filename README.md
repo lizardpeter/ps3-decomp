@@ -42,7 +42,7 @@ python tools/build_vsh.py work/vsh.elf --sdk /path/to/ps3recomp
 
 On Windows, add `--zig zig` to the build command and run `work/vsh-aot/ps3-vsh-boot.exe`. To cross-build a Windows executable, also pass `--target x86_64-windows-gnu`.
 
-The current build executes shell initialization and begins the original VSH constructor list. The build accepts repeated `--expand 0xADDRESS` arguments to include direct control flow from additional guest entry points. This is a console startup trace. The interactive checkpoint requires the original XMB's first RSX frame and a visible selection change after host input reaches the guest pad path.
+The current build completes all 172 original VSH constructors, registers the shell libraries and reaches the first PPU worker start request. The build accepts repeated `--expand 0xADDRESS` arguments to include direct control flow from additional guest entry points. The interactive checkpoint requires the original XMB's first RSX frame and a visible selection change after host input reaches the guest pad path.
 
 ## Prepare the original XMB modules
 

@@ -15,6 +15,7 @@
 #define CELL_EFAULT UINT32_C(0x8001000d)
 #define CELL_EEXIST UINT32_C(0x80010014)
 #define CELL_EISCONN UINT32_C(0x80010015)
+#define CELL_EALIGN UINT32_C(0x80010010)
 
 static uint32_t mutex_create(struct lv2_boot *lv2, struct guest_image *memory,
                              uint64_t out, uint64_t attr)
@@ -247,24 +248,145 @@ static uint32_t event_port_connect(struct lv2_boot *lv2, uint32_t port_id, uint6
     return 0;
 }
 
-static uint32_t memory_allocate(struct lv2_boot *lv2, struct guest_image *memory,
-                                uint64_t size, uint64_t flags, uint64_t out)
+/* The startup host models a 224 MiB user-memory pool. */
+enum {
+    memory_pool_size = 0x0e000000,
+    memory_address_limit = 0x1e000000,
+    memory_container_id_base = 0x3f000000,
+    first_worker_id = 0x01000001,
+};
+
+static uint32_t memory_container_create(struct lv2_boot *lv2, struct guest_image *memory,
+                                        uint64_t out, uint64_t request)
 {
     if (!guest_span(memory, out, 4, true))
         return CELL_EFAULT;
-    if ((flags != 0x200 && flags != 0x400) || !size)
+    const uint64_t size = request & ~UINT64_C(0xfffff);
+    if (!size || size > memory_pool_size - lv2->memory_committed)
+        return CELL_ENOMEM;
+    if (lv2->container_count == LV2_BOOT_CONTAINER_CAPACITY)
+        return CELL_EAGAIN;
+
+    const uint32_t index = lv2->container_count++;
+    lv2->containers[index].size = (uint32_t)size;
+    lv2->memory_committed += (uint32_t)size;
+    const uint32_t id = memory_container_id_base + index;
+    guest_write(memory, out, 4, id);
+    printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (%" PRIu64 " bytes reserved)\n",
+           out, id, size);
+    return 0;
+}
+
+static uint32_t memory_allocate(struct lv2_boot *lv2, struct guest_image *memory,
+                                uint64_t size, uint64_t flags, uint64_t out,
+                                struct lv2_memory_container *container)
+{
+    if (!guest_span(memory, out, 4, true))
+        return CELL_EFAULT;
+    if (flags != 0x200 && flags != 0x400 && !(container && flags == 0))
         return CELL_EINVAL;
     const uint32_t page_size = flags == 0x200 ? 0x10000 : 0x100000;
-    if (size % page_size)
-        return CELL_EINVAL;
-    /* Bounded user memory for the startup host. */
+    if (!size || size % page_size)
+        return container ? CELL_EALIGN : CELL_EINVAL;
+    const uint32_t available = container ? container->size - container->allocated
+                                         : memory_pool_size - lv2->memory_committed;
+    if (size > available)
+        return CELL_ENOMEM;
     const uint64_t base = ((uint64_t)lv2->next_allocation + page_size - 1) & ~(uint64_t)(page_size - 1);
-    if (base >= 0x12000000 || size > 0x12000000 - base
+    if (base >= memory_address_limit || size > memory_address_limit - base
         || !guest_map(memory, (uint32_t)base, (uint32_t)size, true))
         return CELL_ENOMEM;
+
+    if (container)
+        container->allocated += (uint32_t)size;
+    else
+        lv2->memory_committed += (uint32_t)size;
     lv2->next_allocation = (uint32_t)(base + size);
     guest_write(memory, out, 4, base);
     printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx64 " (%" PRIu64 " bytes)\n", out, base, size);
+    return 0;
+}
+
+uint32_t lv2_boot_create_ppu_thread(struct lv2_boot *lv2, struct guest_image *memory,
+                                   const uint64_t args[8])
+{
+    if (!guest_span(memory, args[0], 8, true) || !guest_span(memory, args[1], 8, false))
+        return CELL_EFAULT;
+    const uint32_t entry_descriptor = (uint32_t)guest_read(memory, args[1], 4);
+    if (!guest_span(memory, entry_descriptor, 8, false))
+        return CELL_EFAULT;
+    struct lv2_ppu_thread thread = {
+        .entry = (uint32_t)guest_read(memory, entry_descriptor, 4),
+        .toc = (uint32_t)guest_read(memory, entry_descriptor + 4, 4),
+        .tls = (uint32_t)guest_read(memory, args[1] + 4, 4),
+        .priority = (int32_t)args[4],
+        .argument = args[2],
+        .flags = args[6],
+    };
+    if (thread.entry % 4 || !guest_span(memory, thread.entry, 4, false))
+        return CELL_EFAULT;
+    if (thread.priority < -512 || thread.priority > 3071)
+        return CELL_EINVAL;
+    if ((thread.flags & 3) == 3)
+        return CELL_EPERM;
+    if (args[3] || thread.flags > 2)
+        return CELL_ENOSYS;
+
+    if (args[7]) {
+        for (size_t i = 0; i + 1 < sizeof thread.name; ++i) {
+            const uint8_t *byte = guest_span(memory, args[7] + i, 1, false);
+            if (!byte)
+                return CELL_EFAULT;
+            thread.name[i] = (char)*byte;
+            if (!*byte)
+                break;
+        }
+    }
+
+    uint64_t size = args[5];
+    if (size > memory_pool_size)
+        return CELL_ENOMEM;
+    size = size ? (size + 0xfff) & ~UINT64_C(0xfff) : 0x1000;
+    const uint32_t base = lv2->next_stack ? lv2->next_stack : 0xd0010000;
+    if (size > memory_pool_size - lv2->memory_committed || size > UINT64_C(0xe0000000) - base)
+        return CELL_ENOMEM;
+    if (lv2->thread_count == LV2_BOOT_THREAD_CAPACITY)
+        return CELL_EAGAIN;
+    if (!guest_map(memory, base, (uint32_t)size, true))
+        return CELL_ENOMEM;
+
+    thread.stack_base = base;
+    thread.stack_size = (uint32_t)size;
+    const uint32_t id = first_worker_id + (uint32_t)lv2->thread_count;
+    lv2->threads[lv2->thread_count++] = thread;
+    lv2->next_stack = base + thread.stack_size;
+    lv2->memory_committed += thread.stack_size;
+    guest_write(memory, args[0], 8, id);
+    printf("LV2 52 created PPU thread 0x%08" PRIx32 " (%s), entry 0x%08" PRIx32
+           ", TOC 0x%08" PRIx32 ", TLS 0x%08" PRIx32 ", stack %" PRIu32 " bytes\n",
+           id, thread.name, thread.entry, thread.toc, thread.tls, thread.stack_size);
+    return 0;
+}
+
+const struct lv2_ppu_thread *lv2_boot_get_ppu_thread(const struct lv2_boot *lv2, uint32_t id)
+{
+    const uint32_t index = id - first_worker_id;
+    return index < lv2->thread_count ? &lv2->threads[index] : NULL;
+}
+
+static uint32_t system_manager_get_params(struct guest_image *memory, const uint64_t args[6])
+{
+    static const struct {
+        size_t width;
+        uint64_t value;
+    } defaults[] = {{1, 0}, {1, 0}, {4, 0x200}, {8, 7}};
+
+    /* Standalone host values for the four outputs consumed by VSH. */
+    for (size_t i = 0; i < sizeof defaults / sizeof defaults[0]; ++i)
+        if (!guest_span(memory, args[i], defaults[i].width, true))
+            return CELL_EFAULT;
+    for (size_t i = 0; i < sizeof defaults / sizeof defaults[0]; ++i)
+        guest_write(memory, args[i], defaults[i].width, defaults[i].value);
     return 0;
 }
 
@@ -316,9 +438,23 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 147:
         puts(" sys_time_get_timebase_frequency");
         return PS3_TIMEBASE_FREQUENCY;
+    case 324:
+    case 341:
+        puts(" sys_memory_container_create");
+        return memory_container_create(lv2, memory, args[0], args[1]);
     case 348:
         puts(" sys_memory_allocate");
-        return memory_allocate(lv2, memory, args[0], args[1], args[2]);
+        return memory_allocate(lv2, memory, args[0], args[1], args[2], NULL);
+    case 350: {
+        puts(" sys_memory_allocate_from_container");
+        const uint32_t index = (uint32_t)args[1] - memory_container_id_base;
+        if (index >= lv2->container_count)
+            return CELL_ESRCH;
+        return memory_allocate(lv2, memory, args[0], args[2], args[3], &lv2->containers[index]);
+    }
+    case 380:
+        puts(" sys_sm_get_params (standalone defaults)");
+        return system_manager_get_params(memory, args);
     default:
         puts(" unsupported");
         return CELL_ENOSYS;

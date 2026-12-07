@@ -3,7 +3,11 @@
 
 #include "guest_image.h"
 
-enum { LV2_BOOT_SYNC_CAPACITY = 256 };
+enum {
+    LV2_BOOT_SYNC_CAPACITY = 256,
+    LV2_BOOT_CONTAINER_CAPACITY = 16,
+    LV2_BOOT_THREAD_CAPACITY = 16,
+};
 
 struct lv2_mutex {
     uint32_t id;
@@ -49,6 +53,23 @@ struct lv2_event_port {
     uint32_t queue_id;
 };
 
+struct lv2_memory_container {
+    uint32_t size;
+    uint32_t allocated;
+};
+
+struct lv2_ppu_thread {
+    uint32_t entry;
+    uint32_t toc;
+    uint32_t tls;
+    uint32_t stack_base;
+    uint32_t stack_size;
+    int32_t priority;
+    uint64_t argument;
+    uint64_t flags;
+    char name[28];
+};
+
 struct lv2_boot {
     struct lv2_mutex mutexes[LV2_BOOT_SYNC_CAPACITY];
     size_t mutex_count;
@@ -62,6 +83,12 @@ struct lv2_boot {
     size_t event_queue_count;
     struct lv2_event_port event_ports[LV2_BOOT_SYNC_CAPACITY];
     size_t event_port_count;
+    struct lv2_memory_container containers[LV2_BOOT_CONTAINER_CAPACITY];
+    uint32_t container_count;
+    struct lv2_ppu_thread threads[LV2_BOOT_THREAD_CAPACITY];
+    size_t thread_count;
+    uint32_t next_stack;
+    uint32_t memory_committed;
     uint32_t next_allocation;
 };
 
@@ -70,6 +97,10 @@ struct lv2_boot {
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+uint32_t lv2_boot_create_ppu_thread(struct lv2_boot *lv2, struct guest_image *memory,
+                                   const uint64_t args[8]);
+const struct lv2_ppu_thread *lv2_boot_get_ppu_thread(const struct lv2_boot *lv2, uint32_t id);
 
 uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_t pc,
                       uint64_t number, const uint64_t args[6]);
