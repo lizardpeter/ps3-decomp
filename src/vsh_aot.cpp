@@ -2,25 +2,63 @@
 #include "vsh_prx.h"
 #include "ppu_recomp.h"
 
+#include <algorithm>
+#include <array>
 #include <cinttypes>
 #include <chrono>
+#include <condition_variable>
 #include <csetjmp>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
+#include <system_error>
+#include <thread>
 
 namespace {
-struct Dispatch {
+using Clock = std::chrono::steady_clock;
+constexpr uint32_t cell_eagain = 0x80010001;
+constexpr uint32_t cell_einval = 0x80010002;
+constexpr uint32_t cell_esrch = 0x80010005;
+constexpr uint32_t cell_eperm = 0x80010009;
+constexpr uint32_t cell_ebusy = 0x8001000a;
+constexpr uint32_t cell_etimedout = 0x8001000b;
+
+enum class WaitKind { none, mutex, condition, semaphore };
+
+struct PpuRunner {
     std::jmp_buf halt;
     ppu_context cpu{};
+    std::thread host;
+    uint32_t id{};
+    int32_t priority{};
+    bool entered{};
+    bool exited{};
+    WaitKind waiting{};
+    Clock::time_point deadline{Clock::time_point::max()};
+    uint64_t wait_order{};
+    uint32_t wait_id{};
+    lv2_mutex *mutex{};
+};
+
+struct Dispatch {
+    PpuRunner main;
+    std::array<PpuRunner, LV2_BOOT_THREAD_CAPACITY> workers;
     guest_image *memory;
     lv2_boot *lv2;
     uint64_t stop_pc{};
     const char *reason{};
+    bool shutting_down{};
     unsigned completed_constructors{};
     VshPrxRegistry prx{};
+    std::mutex execution;
+    std::condition_variable changed;
+    uint64_t next_wait_order{};
 };
 
 thread_local Dispatch *active;
+thread_local PpuRunner *current;
+thread_local std::unique_lock<std::mutex> *execution_lock;
+
 }
 
 extern "C" {
@@ -38,18 +76,22 @@ PPU_THREAD_LOCAL void (*g_trampoline_fn)(void *);
 extern "C" [[noreturn]] void vsh_aot_stop(ppu_context *ctx, uint64_t address, const char *reason)
 {
     std::fflush(stdout);
-    std::fprintf(stderr, "AOT %s at 0x%08" PRIx64 " (from 0x%08" PRIx64 ")\n",
-                 reason, address, ctx->cia);
-    active->stop_pc = address;
-    active->reason = reason;
-    std::longjmp(active->halt, 1);
+    if (!active->shutting_down) {
+        std::fprintf(stderr, "AOT %s at 0x%08" PRIx64 " (from 0x%08" PRIx64
+                     ", PPU 0x%08" PRIx32 ")\n", reason, address, ctx->cia, current->id);
+        active->stop_pc = address;
+        active->reason = reason;
+        active->shutting_down = true;
+        active->changed.notify_all();
+    }
+    std::longjmp(current->halt, 1);
 }
 
 static uint64_t read_memory(uint64_t address, size_t size)
 {
     const uint64_t value = guest_read(active->memory, address, size);
     if (active->memory->faulted)
-        vsh_aot_stop(&active->cpu, active->cpu.cia, "guest read fault");
+        vsh_aot_stop(&current->cpu, current->cpu.cia, "guest read fault");
     return value;
 }
 
@@ -57,7 +99,7 @@ static void write_memory(uint64_t address, size_t size, uint64_t value)
 {
     guest_write(active->memory, address, size, value);
     if (active->memory->faulted)
-        vsh_aot_stop(&active->cpu, active->cpu.cia, "guest write fault");
+        vsh_aot_stop(&current->cpu, current->cpu.cia, "guest write fault");
 }
 
 extern "C" uint8_t vm_read8(uint64_t address) { return static_cast<uint8_t>(read_memory(address, 1)); }
@@ -69,7 +111,7 @@ extern "C" void vm_write16(uint64_t address, uint16_t value) { write_memory(addr
 extern "C" void vm_write32(uint64_t address, uint32_t value) { write_memory(address, 4, value); }
 extern "C" void vm_write64(uint64_t address, uint64_t value) { write_memory(address, 8, value); }
 
-/* The current startup host schedules one PPU thread. */
+/* Guest code and memory accesses run under the same execution lock. */
 extern "C" int ppu_stwcx32(uint64_t address, uint32_t expected, uint32_t value)
 {
     if (vm_read32(address) != expected)
@@ -95,26 +137,264 @@ extern "C" uint64_t ppu_timebase_now()
         + uint64_t(remainder.count()) * PS3_TIMEBASE_FREQUENCY / 1000000000;
 }
 
+static void run_lifted(ppu_context *ctx, uint32_t address);
+
+static void stop_if_shutting_down()
+{
+    if (active->shutting_down)
+        std::longjmp(current->halt, 1);
+}
+
+static Clock::time_point deadline_after(uint64_t microseconds)
+{
+    const auto now = Clock::now();
+    const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(
+        Clock::time_point::max() - now).count();
+    if (!microseconds || microseconds >= static_cast<uint64_t>(remaining))
+        return Clock::time_point::max();
+    return now + std::chrono::microseconds(microseconds);
+}
+
+static bool can_progress(const PpuRunner &thread)
+{
+    return thread.id && !thread.exited
+        && (thread.waiting == WaitKind::none || thread.deadline != Clock::time_point::max()
+            || (thread.waiting == WaitKind::mutex && !thread.mutex->owner));
+}
+
+static bool wait_for_change()
+{
+    if (!can_progress(active->main)
+        && std::none_of(active->workers.begin(), active->workers.end(), can_progress))
+        vsh_aot_stop(&current->cpu, current->cpu.cia, "all PPU threads are blocked");
+    bool timed_out = false;
+    if (current->deadline == Clock::time_point::max())
+        active->changed.wait(*execution_lock);
+    else
+        timed_out = active->changed.wait_until(*execution_lock, current->deadline) == std::cv_status::timeout;
+    stop_if_shutting_down();
+    return timed_out;
+}
+
+static uint32_t lock_mutex(lv2_mutex *mutex, Clock::time_point deadline, bool blocking)
+{
+    auto result = lv2_boot_change_mutex(mutex, current->id, true);
+    if (result != cell_ebusy || !blocking)
+        return result;
+    current->waiting = WaitKind::mutex;
+    current->mutex = mutex;
+    current->deadline = deadline;
+    while (result == cell_ebusy) {
+        if (wait_for_change() && mutex->owner) {
+            result = cell_etimedout;
+            break;
+        }
+        result = lv2_boot_change_mutex(mutex, current->id, true);
+    }
+    current->waiting = WaitKind::none;
+    current->mutex = nullptr;
+    current->deadline = Clock::time_point::max();
+    return result;
+}
+
+static bool wait_on_object(WaitKind kind, uint32_t id, uint64_t timeout)
+{
+    current->waiting = kind;
+    current->wait_id = id;
+    current->wait_order = active->next_wait_order++;
+    current->deadline = deadline_after(timeout);
+    active->changed.notify_all();
+
+    while (current->waiting == kind)
+        if (wait_for_change() && current->waiting == kind)
+            break;
+
+    const bool signaled = current->waiting == WaitKind::none;
+    current->waiting = WaitKind::none;
+    current->deadline = Clock::time_point::max();
+    return signaled;
+}
+
+static uint32_t wait_condition(uint32_t id, uint64_t timeout)
+{
+    const auto *condition = lv2_boot_get_condition(active->lv2, id);
+    if (!condition)
+        return cell_esrch;
+    auto *mutex = lv2_boot_get_mutex(active->lv2, condition->mutex_id);
+    if (mutex->owner != current->id)
+        return cell_eperm;
+
+    const auto depth = mutex->locks;
+    mutex->owner = 0;
+    mutex->locks = 0;
+    std::printf("LV2 107 PPU 0x%08" PRIx32 " waiting on condition 0x%08" PRIx32 "\n", current->id, id);
+    const bool signaled = wait_on_object(WaitKind::condition, id, timeout);
+    const auto acquire = lock_mutex(mutex, Clock::time_point::max(), true);
+    if (acquire)
+        return acquire;
+    mutex->locks = depth;
+    return signaled ? 0 : cell_etimedout;
+}
+
+static auto waiters_for(WaitKind kind, uint32_t id, bool fifo,
+                        std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> &waiters)
+{
+    auto end = waiters.begin();
+    const auto append = [&](PpuRunner &candidate) {
+        if (candidate.waiting == kind && candidate.wait_id == id)
+            *end++ = &candidate;
+    };
+    append(active->main);
+    for (auto &worker : active->workers)
+        append(worker);
+    const auto key = [fifo](const PpuRunner *thread) {
+        return std::pair{fifo ? 0 : thread->priority, thread->wait_order};
+    };
+    std::sort(waiters.begin(), end, [&](const PpuRunner *a, const PpuRunner *b) { return key(a) < key(b); });
+    return end;
+}
+
+static uint32_t signal_condition(uint32_t id, bool all)
+{
+    const auto *condition = lv2_boot_get_condition(active->lv2, id);
+    if (!condition)
+        return cell_esrch;
+    const bool fifo = lv2_boot_get_mutex(active->lv2, condition->mutex_id)->protocol == 1;
+    std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> waiters;
+    const auto end = waiters_for(WaitKind::condition, id, fifo, waiters);
+    for (auto it = waiters.begin(); it != end; ++it) {
+        (*it)->waiting = WaitKind::none;
+        if (!all)
+            break;
+    }
+    active->changed.notify_all();
+    return 0;
+}
+
+static uint32_t wait_semaphore(uint32_t id, uint64_t timeout, bool blocking)
+{
+    auto *semaphore = lv2_boot_get_semaphore(active->lv2, id);
+    if (!semaphore)
+        return cell_esrch;
+    if (semaphore->value) {
+        --semaphore->value;
+        return 0;
+    }
+    if (!blocking)
+        return cell_ebusy;
+    std::printf("LV2 92 PPU 0x%08" PRIx32 " waiting on semaphore 0x%08" PRIx32 "\n", current->id, id);
+    return wait_on_object(WaitKind::semaphore, id, timeout) ? 0 : cell_etimedout;
+}
+
+static uint32_t post_semaphore(uint32_t id, int32_t count)
+{
+    auto *semaphore = lv2_boot_get_semaphore(active->lv2, id);
+    if (!semaphore)
+        return cell_esrch;
+    if (count <= 0)
+        return cell_einval;
+
+    std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> waiters;
+    const auto end = waiters_for(WaitKind::semaphore, id, semaphore->protocol == 1, waiters);
+    const auto wake = std::min(static_cast<int32_t>(end - waiters.begin()), count);
+    const auto remaining = count - wake;
+    if (remaining > semaphore->maximum - semaphore->value)
+        return cell_ebusy;
+    for (int32_t index = 0; index < wake; ++index)
+        waiters[index]->waiting = WaitKind::none;
+    semaphore->value += remaining;
+    active->changed.notify_all();
+    return 0;
+}
+
+static void worker_entry(Dispatch *state, PpuRunner *worker, uint32_t address)
+{
+    std::unique_lock lock(state->execution);
+    active = state;
+    current = worker;
+    execution_lock = &lock;
+    worker->entered = true;
+    state->changed.notify_all();
+    if (setjmp(worker->halt) == 0 && !state->shutting_down)
+        run_lifted(&worker->cpu, address);
+    worker->exited = true;
+    worker->waiting = WaitKind::none;
+    g_trampoline_fn = nullptr;
+    state->changed.notify_all();
+}
+
+static uint32_t start_worker(uint32_t id)
+{
+    const auto *thread = lv2_boot_get_ppu_thread(active->lv2, id);
+    if (!thread)
+        return cell_esrch;
+    auto &worker = active->workers[thread - active->lv2->threads];
+    if (worker.id)
+        return cell_ebusy;
+    worker.id = id;
+    worker.priority = thread->priority;
+    worker.cpu.cia = thread->entry;
+    worker.cpu.thread_id = id;
+    worker.cpu.gpr[1] = thread->stack_base + thread->stack_size - 0x70;
+    worker.cpu.gpr[2] = thread->toc;
+    worker.cpu.gpr[3] = thread->argument;
+    worker.cpu.gpr[13] = thread->tls;
+
+    try {
+        worker.host = std::thread(worker_entry, active, &worker, thread->entry);
+    } catch (const std::system_error &) {
+        worker.id = 0;
+        return cell_eagain;
+    }
+    std::printf("LV2 53 started PPU 0x%08" PRIx32 " (%s) at 0x%08" PRIx32 "\n",
+                id, thread->name, thread->entry);
+    active->changed.wait(*execution_lock, [&] { return worker.entered || active->shutting_down; });
+    stop_if_shutting_down();
+    return 0;
+}
+
 extern "C" void lv2_syscall(ppu_context *ctx)
 {
-    switch (ctx->gpr[11]) {
+    ctx->reserve_valid = 0;
+    const auto number = ctx->gpr[11];
+    const auto object = static_cast<uint32_t>(ctx->gpr[3]);
+    switch (number) {
+    case 41:
+        if (current == &active->main)
+            vsh_aot_stop(ctx, ctx->cia, "initial PPU thread exited");
+        std::longjmp(current->halt, 1);
     case 52:
         ctx->gpr[3] = lv2_boot_create_ppu_thread(active->lv2, active->memory, &ctx->gpr[3]);
         if (ctx->gpr[3])
             std::printf("LV2 52 failed at 0x%08" PRIx64 ": 0x%08" PRIx64 "\n",
                         ctx->cia, ctx->gpr[3]);
         break;
-    case 53: {
-        const auto id = static_cast<uint32_t>(ctx->gpr[3]);
-        const auto *thread = lv2_boot_get_ppu_thread(active->lv2, id);
-        if (!thread) {
-            ctx->gpr[3] = UINT32_C(0x80010005);
-            break;
-        }
-        std::printf("LV2 53 requested start of PPU thread 0x%08" PRIx32 " (%s) at 0x%08" PRIx32 "\n",
-                    id, thread->name, thread->entry);
-        vsh_aot_stop(ctx, ctx->cia, "PPU worker scheduling required");
-    }
+    case 53:
+        ctx->gpr[3] = start_worker(object);
+        break;
+    case 92:
+    case 93:
+        ctx->gpr[3] = wait_semaphore(object, ctx->gpr[4], number == 92);
+        break;
+    case 94:
+        ctx->gpr[3] = post_semaphore(object, static_cast<int32_t>(ctx->gpr[4]));
+        break;
+    case 102:
+    case 103:
+        ctx->gpr[3] = lock_mutex(lv2_boot_get_mutex(active->lv2, object),
+                                 deadline_after(ctx->gpr[4]), number == 102);
+        break;
+    case 104:
+        ctx->gpr[3] = lv2_boot_change_mutex(lv2_boot_get_mutex(active->lv2, object), current->id, false);
+        active->changed.notify_all();
+        break;
+    case 107:
+        ctx->gpr[3] = wait_condition(object, ctx->gpr[4]);
+        break;
+    case 108:
+    case 109:
+        ctx->gpr[3] = signal_condition(object, number == 109);
+        break;
     case 484:
         ctx->gpr[3] = active->prx.register_module(active->memory, ctx->gpr[3], ctx->gpr[4]);
         if (ctx->gpr[3])
@@ -127,6 +407,22 @@ extern "C" void lv2_syscall(ppu_context *ctx)
             std::printf("LV2 486 failed at 0x%08" PRIx64 ": 0x%08" PRIx64 "\n",
                         ctx->cia, ctx->gpr[3]);
         break;
+    case 497: {
+        char path[1024]{};
+        for (size_t i = 0; i + 1 < sizeof path; ++i) {
+            const auto *byte = guest_span(active->memory, ctx->gpr[3] + i, 1, false);
+            if (!byte) {
+                path[0] = '\0';
+                break;
+            }
+            if (!*byte)
+                break;
+            path[i] = static_cast<char>(*byte);
+        }
+        std::printf("LV2 497 load PRX %s (container 0x%08" PRIx64 ", flags 0x%" PRIx64 ")\n",
+                    path[0] ? path : "<unreadable guest path>", ctx->gpr[4], ctx->gpr[5]);
+        vsh_aot_stop(ctx, ctx->cia, "PRX loading required");
+    }
     default:
         ctx->gpr[3] = lv2_boot_call(active->lv2, active->memory, ctx->cia,
                                    ctx->gpr[11], &ctx->gpr[3]);
@@ -160,7 +456,7 @@ static void run_lifted(ppu_context *ctx, uint32_t address)
 extern "C" void ps3_indirect_call(ppu_context *ctx)
 {
     const auto target = static_cast<uint32_t>(ctx->ctr);
-    if (ctx->cia != 0x10658) {
+    if (current != &active->main || ctx->cia != 0x10658) {
         ps3_indirect_call_to(ctx, target);
         return;
     }
@@ -175,15 +471,25 @@ extern "C" void ps3_indirect_call(ppu_context *ctx)
 
 static void dispatch(Dispatch *state, uint32_t address)
 {
-    if (setjmp(state->halt) == 0) {
-        run_lifted(&state->cpu, address);
+    std::unique_lock lock(state->execution);
+    execution_lock = &lock;
+    PpuRunner &main = state->main;
+    if (setjmp(main.halt) == 0) {
+        run_lifted(&main.cpu, address);
         /* This top-level entry continues the legacy bootstrap's 0x1038c call. */
         constexpr uint32_t startup_return = 0x10390;
-        if (state->cpu.lr != startup_return)
-            vsh_aot_stop(&state->cpu, state->cpu.lr, "unexpected libc return");
-        run_lifted(&state->cpu, startup_return);
-        state->stop_pc = state->cpu.lr;
+        if (main.cpu.lr != startup_return)
+            vsh_aot_stop(&main.cpu, main.cpu.lr, "unexpected libc return");
+        run_lifted(&main.cpu, startup_return);
+        state->stop_pc = main.cpu.lr;
     }
+    main.exited = true;
+    state->shutting_down = true;
+    state->changed.notify_all();
+    lock.unlock();
+    for (auto &worker : state->workers)
+        if (worker.host.joinable())
+            worker.host.join();
 }
 
 extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *lv2)
@@ -192,19 +498,24 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
         std::fputs("VSH executable differs from the generated startup code\n", stderr);
         return false;
     }
-    Dispatch state{.memory = image, .lv2 = lv2};
+    Dispatch state{.main = {}, .workers = {}, .memory = image, .lv2 = lv2};
     active = &state;
-    std::memcpy(state.cpu.gpr, thread->r, sizeof thread->r);
-    state.cpu.lr = thread->lr;
-    state.cpu.cr = thread->cr;
-    state.cpu.cia = thread->pc;
+    current = &state.main;
+    current->id = LV2_BOOT_MAIN_PPU_ID;
+    current->cpu.thread_id = current->id;
+    std::memcpy(current->cpu.gpr, thread->r, sizeof thread->r);
+    current->cpu.lr = thread->lr;
+    current->cpu.cr = thread->cr;
+    current->cpu.cia = thread->pc;
     dispatch(&state, static_cast<uint32_t>(thread->pc));
-    std::memcpy(thread->r, state.cpu.gpr, sizeof thread->r);
+    std::memcpy(thread->r, current->cpu.gpr, sizeof thread->r);
     thread->pc = state.stop_pc;
-    thread->lr = state.cpu.lr;
-    thread->cr = state.cpu.cr;
+    thread->lr = current->cpu.lr;
+    thread->cr = current->cpu.cr;
     g_trampoline_fn = nullptr;
     active = nullptr;
+    current = nullptr;
+    execution_lock = nullptr;
     std::printf("AOT PPU r13 = 0x%08" PRIx64 "\n", thread->r[13]);
     std::printf("AOT PPU r2 = 0x%08" PRIx64 "\n", thread->r[2]);
     std::printf("VSH constructors completed: %u\n", state.completed_constructors);

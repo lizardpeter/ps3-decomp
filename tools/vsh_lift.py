@@ -170,12 +170,23 @@ def main():
         0x09A548, 0x09B870, 0x0D3688, 0x2E2A50, 0x304118,
         0x352884, 0x352898, 0x352958,
         0x6021EC, 0x60265C, 0x602684, 0x604AB4, 0x617838,
-        *args.expand,
     }
+    # Follow worker startup separately so its graph cannot consume the constructor budget.
+    worker_entries = {0x0C51E4, 0x352970, 0x352E2C, 0x42C864, *args.expand}
     seeds = [*sorted(startup_entries), *constructors[:24]]
     blocks = discover_blocks(image, RANGES, seeds, 14000)
     for start in range(24, len(constructors), 40):
         blocks.extend(discover_blocks(image, (*RANGES, *blocks), constructors[start:start + 40], 8000))
+    blocks.extend(discover_blocks(image, (*RANGES, *blocks), sorted(worker_entries), 12000))
+    ranges = sorted([*RANGES, *blocks])
+    # A discovery budget can leave a block ending mid-function. Continue those
+    # real fallthroughs without displacing any code recovered in earlier passes.
+    continuations = [
+        end for index, (_, end) in enumerate(ranges)
+        if (index + 1 == len(ranges) or end != ranges[index + 1][0])
+        and branch_successors(end - 4, image.u32s(end - 4, 1)[0])[1]
+    ]
+    blocks.extend(discover_blocks(image, ranges, continuations, 12000))
     ranges = sorted([*RANGES, *blocks])
     lifter = CheckedLifter()
     lifter.function_entries = {start for start, _ in ranges}
@@ -199,7 +210,7 @@ def main():
         continuations = {
             function.fallthrough_to for function in lifter.functions if function.fallthrough_to
         }
-        refs = (lifter.call_targets | lifter.branch_targets | continuations | startup_entries) - emitted
+        refs = (lifter.call_targets | lifter.branch_targets | continuations | startup_entries | worker_entries) - emitted
         entries = [
             (target, end) for target in sorted(refs)
             for start, end in ranges if start < target < end

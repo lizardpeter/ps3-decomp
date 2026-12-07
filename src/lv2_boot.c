@@ -12,10 +12,49 @@
 #define CELL_ENOENT UINT32_C(0x80010006)
 #define CELL_EDEADLK UINT32_C(0x80010008)
 #define CELL_EPERM UINT32_C(0x80010009)
+#define CELL_EBUSY UINT32_C(0x8001000a)
 #define CELL_EFAULT UINT32_C(0x8001000d)
 #define CELL_EEXIST UINT32_C(0x80010014)
 #define CELL_EISCONN UINT32_C(0x80010015)
 #define CELL_EALIGN UINT32_C(0x80010010)
+
+static uint32_t semaphore_create(struct lv2_boot *lv2, struct guest_image *memory,
+                                 const uint64_t args[6])
+{
+    const uint64_t attr = args[1];
+    const uint8_t *data = guest_span(memory, attr, 32, false);
+    if (!data || !guest_span(memory, args[0], 4, true))
+        return CELL_EFAULT;
+    const uint32_t protocol = (uint32_t)guest_read(memory, attr, 4);
+    const int32_t initial = (int32_t)args[2];
+    const int32_t maximum = (int32_t)args[3];
+    if ((protocol != 1 && protocol != 2) || initial < 0 || maximum <= 0 || initial > maximum)
+        return CELL_EINVAL;
+    if (guest_read(memory, attr + 4, 4) != 0x200)
+        return CELL_ENOSYS;
+    if (lv2->semaphore_count == LV2_BOOT_SYNC_CAPACITY)
+        return CELL_EAGAIN;
+    struct lv2_semaphore *semaphore = &lv2->semaphores[lv2->semaphore_count];
+    semaphore->id = UINT32_C(0x96000000) + (uint32_t)lv2->semaphore_count * 0x100;
+    semaphore->protocol = protocol;
+    semaphore->value = initial;
+    semaphore->maximum = maximum;
+    memcpy(semaphore->name, data + 24, 8);
+    semaphore->name[8] = '\0';
+    ++lv2->semaphore_count;
+    guest_write(memory, args[0], 4, semaphore->id);
+    printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (%s, %" PRId32 "/%" PRId32 ")\n",
+           args[0], semaphore->id, semaphore->name, initial, maximum);
+    return 0;
+}
+
+struct lv2_semaphore *lv2_boot_get_semaphore(struct lv2_boot *lv2, uint32_t id)
+{
+    for (size_t index = 0; index < lv2->semaphore_count; ++index)
+        if (lv2->semaphores[index].id == id)
+            return &lv2->semaphores[index];
+    return NULL;
+}
 
 static uint32_t mutex_create(struct lv2_boot *lv2, struct guest_image *memory,
                              uint64_t out, uint64_t attr)
@@ -44,36 +83,48 @@ static uint32_t mutex_create(struct lv2_boot *lv2, struct guest_image *memory,
     return 0;
 }
 
-/* The startup host has a single PPU thread. The lock count belongs to that thread. */
-static uint32_t mutex_change_lock(struct lv2_boot *lv2, uint32_t id, bool lock)
+struct lv2_mutex *lv2_boot_get_mutex(struct lv2_boot *lv2, uint32_t id)
 {
-    for (size_t index = 0; index < lv2->mutex_count; ++index) {
-        struct lv2_mutex *mutex = &lv2->mutexes[index];
-        if (mutex->id != id)
-            continue;
-        if (lock) {
-            if (mutex->locks && !mutex->recursive)
-                return CELL_EDEADLK;
-            if (mutex->locks == UINT32_MAX)
-                return CELL_EAGAIN;
-            ++mutex->locks;
-        } else {
-            if (!mutex->locks)
-                return CELL_EPERM;
-            --mutex->locks;
-        }
-        return 0;
+    for (size_t index = 0; index < lv2->mutex_count; ++index)
+        if (lv2->mutexes[index].id == id)
+            return &lv2->mutexes[index];
+    return NULL;
+}
+
+const struct lv2_condition *lv2_boot_get_condition(const struct lv2_boot *lv2, uint32_t id)
+{
+    for (size_t index = 0; index < lv2->condition_count; ++index)
+        if (lv2->conditions[index].id == id)
+            return &lv2->conditions[index];
+    return NULL;
+}
+
+uint32_t lv2_boot_change_mutex(struct lv2_mutex *mutex, uint32_t thread_id, bool lock)
+{
+    if (!mutex)
+        return CELL_ESRCH;
+    if (lock) {
+        if (mutex->owner && mutex->owner != thread_id)
+            return CELL_EBUSY;
+        if (mutex->owner && !mutex->recursive)
+            return CELL_EDEADLK;
+        if (mutex->locks == UINT32_MAX)
+            return CELL_EAGAIN;
+        mutex->owner = thread_id;
+        ++mutex->locks;
+    } else {
+        if (mutex->owner != thread_id)
+            return CELL_EPERM;
+        if (!--mutex->locks)
+            mutex->owner = 0;
     }
-    return CELL_ESRCH;
+    return 0;
 }
 
 static uint32_t condition_create(struct lv2_boot *lv2, struct guest_image *memory,
                                  uint64_t out, uint32_t mutex_id, uint64_t attr)
 {
-    size_t index = 0;
-    while (index < lv2->mutex_count && lv2->mutexes[index].id != mutex_id)
-        ++index;
-    if (index == lv2->mutex_count)
+    if (!lv2_boot_get_mutex(lv2, mutex_id))
         return CELL_ESRCH;
     const uint8_t *data = guest_span(memory, attr, 24, false);
     if (!data || !guest_span(memory, out, 4, true))
@@ -253,7 +304,7 @@ enum {
     memory_pool_size = 0x0e000000,
     memory_address_limit = 0x1e000000,
     memory_container_id_base = 0x3f000000,
-    first_worker_id = 0x01000001,
+    first_worker_id = LV2_BOOT_MAIN_PPU_ID + 1,
 };
 
 static uint32_t memory_container_create(struct lv2_boot *lv2, struct guest_image *memory,
@@ -398,6 +449,9 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 30:
         puts(" _sys_process_get_paramsfo (VSH has no title PARAM.SFO)");
         return CELL_ENOENT;
+    case 90:
+        puts(" sys_semaphore_create");
+        return semaphore_create(lv2, memory, args);
     case 95:
         puts(" _sys_lwmutex_create");
         return light_mutex_create(lv2, memory, args);
@@ -406,10 +460,10 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         return mutex_create(lv2, memory, args[0], args[1]);
     case 102:
         puts(" sys_mutex_lock");
-        return mutex_change_lock(lv2, (uint32_t)args[0], true);
+        return lv2_boot_change_mutex(lv2_boot_get_mutex(lv2, (uint32_t)args[0]), LV2_BOOT_MAIN_PPU_ID, true);
     case 104:
         puts(" sys_mutex_unlock");
-        return mutex_change_lock(lv2, (uint32_t)args[0], false);
+        return lv2_boot_change_mutex(lv2_boot_get_mutex(lv2, (uint32_t)args[0]), LV2_BOOT_MAIN_PPU_ID, false);
     case 105:
         puts(" sys_cond_create");
         return condition_create(lv2, memory, args[0], (uint32_t)args[1], args[2]);

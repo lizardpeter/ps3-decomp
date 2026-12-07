@@ -42,7 +42,7 @@ python tools/build_vsh.py work/vsh.elf --sdk /path/to/ps3recomp
 
 On Windows, add `--zig zig` to the build command and run `work/vsh-aot/ps3-vsh-boot.exe`. To cross-build a Windows executable, also pass `--target x86_64-windows-gnu`.
 
-The current build completes all 172 original VSH constructors, registers the shell libraries and reaches the first PPU worker start request. The build accepts repeated `--expand 0xADDRESS` arguments to include direct control flow from additional guest entry points. The interactive checkpoint requires the original XMB's first RSX frame and a visible selection change after host input reaches the guest pad path.
+The current build completes all 172 original VSH constructors, registers the shell libraries, runs the first eight PPU workers to their wait points, and reaches the load of `/dev_flash/sys/internal/libfs_utility2.sprx`. The build accepts repeated `--expand 0xADDRESS` arguments to include direct control flow from additional guest entry points. The interactive checkpoint requires the original XMB's first RSX frame and a visible selection change after host input reaches the guest pad path.
 
 ## Prepare the original XMB modules
 
@@ -52,7 +52,7 @@ Convert `explore_plugin.sprx`, `xmb_plugin.sprx`, `vshmain_ext.sprx`, and `vshma
 python tools/vsh_modules.py work/vsh.elf work --sdk /path/to/ps3recomp --output work/xmb-modules
 ```
 
-The output contains relocated module images and a JSON manifest of exports, candidate function bindings, and unresolved entries. The bases in this report are chosen for offline preparation. Live module loading and binding remain pending.
+The output contains relocated module images and a JSON manifest of exports, candidate function bindings, and unresolved entries. To include the first VSH boot dependency, convert `dev_flash/sys/internal/libfs_utility2.sprx` to ELF and pass `--boot-utility-elf work/libfs_utility2.elf` to the same command. The bases in this report are chosen for offline preparation. Live module loading and binding remain pending.
 
 ## Run the standalone TLS checkpoint
 

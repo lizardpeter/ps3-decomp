@@ -15,6 +15,8 @@ MODULES = (
     ("vshmain_ext", 0x08600000),
     ("vshmain_util", 0x08700000),
 )
+BOOT_UTILITY = ("libfs_utility2", 0x08800000)
+BOOT_UTILITY_SHA256 = "bfc50fd50d6a79c140d8cc433e7fbfc90aad7b2b7850532525f461d5434c28b1"
 RELOCATION = struct.Struct(">QHBBIQ")
 ADDR16_LO_DS = 57
 
@@ -70,7 +72,7 @@ def ds_relocations(prx, base):
     return bytes(fixed), counts
 
 
-def make_manifest(vsh, inputs, output, prx_type):
+def make_manifest(vsh, inputs, output, prx_type, boot_utility=None):
     with vsh.open("rb") as handle:
         shell = Image(handle, VSH_SHA256)
     providers = {
@@ -79,17 +81,37 @@ def make_manifest(vsh, inputs, output, prx_type):
         if entry["kind"] == "function"
     }
     runtime = []
-    for name, base in MODULES:
-        path = inputs / f"{name}.elf"
+    sources = [(name, base, inputs / f"{name}.elf") for name, base in MODULES]
+    if boot_utility is not None:
+        sources.append((*BOOT_UTILITY, boot_utility))
+    for name, base, path in sources:
         module = prx_type(path)
+        source_hash = hashlib.sha256(module.data).hexdigest()
+        if name == BOOT_UTILITY[0] and source_hash != BOOT_UTILITY_SHA256:
+            raise ValueError("libfs_utility2 ELF differs from the retail 4.93 boot utility")
         data, counts = ds_relocations(module, base)
         identity, toc, exports, imports = module.parse_modinfo(data, base)
-        runtime.append((name, base, data, {
+        entry = {
             "module": identity, "base": hex(base), "size": len(data),
             "toc": hex(base + toc), "sha256": hashlib.sha256(data).hexdigest(),
-            "input_sha256": hashlib.sha256(module.data).hexdigest(),
+            "input_sha256": source_hash,
             "relocations": counts, "exports": exports, "imports": imports,
-        }))
+        }
+        if name == BOOT_UTILITY[0]:
+            text_address, text_size = module.text_extent()
+            entry["lifecycle"] = {}
+            for role, nid in (("start", "0xBC9A0086"), ("stop", "0xAB779874")):
+                descriptor = int(exports["!syslib"][nid], 16)
+                offset = descriptor - base
+                if offset < 0 or offset + 8 > len(data):
+                    raise ValueError(f"invalid boot utility {role} descriptor")
+                code, entry_toc = struct.unpack_from(">II", data, offset)
+                if (code % 4 or not base + text_address <= code < base + text_address + text_size
+                        or entry_toc != base + toc):
+                    raise ValueError(f"invalid boot utility {role} entry or TOC")
+                entry["lifecycle"][role] = {"descriptor": hex(descriptor), "entry": hex(code),
+                                            "toc": hex(entry_toc)}
+        runtime.append((name, base, data, entry))
         for library, entries in exports.items():
             if library != "!syslib":
                 for nid, address in entries.items():
@@ -127,11 +149,13 @@ def main():
     parser.add_argument("vsh_elf", type=Path)
     parser.add_argument("module_elf_dir", type=Path)
     parser.add_argument("--sdk", required=True, type=Path)
+    parser.add_argument("--boot-utility-elf", type=Path,
+                        help="include the decrypted retail 4.93 libfs_utility2 boot dependency")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     sys.path.insert(0, str((args.sdk / "tools").resolve()))
     from lift_prx import Prx
-    make_manifest(args.vsh_elf, args.module_elf_dir, args.output, Prx)
+    make_manifest(args.vsh_elf, args.module_elf_dir, args.output, Prx, args.boot_utility_elf)
 
 
 if __name__ == "__main__":

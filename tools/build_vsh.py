@@ -49,7 +49,8 @@ def main():
     windows = os.name == "nt" or args.target == "x86_64-windows-gnu"
     executable = output / ("ps3-vsh-boot.exe" if windows else "ps3-vsh-boot")
     subprocess.run([
-        *cxx, *target, "-std=gnu++20", "-O2", "-DPPU_NO_INLINE_LOADS", "-DPPU_NO_INLINE_STORES",
+        *cxx, *target, *([] if windows else ["-pthread"]),
+        "-std=gnu++20", "-O2", "-DPPU_NO_INLINE_LOADS", "-DPPU_NO_INLINE_STORES",
         "-I", str(ROOT / "src"), "-I", str(output), "-I", str(sdk / "runtime" / "ppu"),
         str(ROOT / "src" / "vsh_aot.cpp"), str(ROOT / "src" / "vsh_prx.cpp"),
         str(output / "ppu_recomp.cpp"), *objects,

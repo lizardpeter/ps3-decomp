@@ -9,11 +9,20 @@ enum {
     LV2_BOOT_THREAD_CAPACITY = 16,
 };
 
+struct lv2_semaphore {
+    uint32_t id;
+    uint32_t protocol;
+    int32_t value;
+    int32_t maximum;
+    char name[9];
+};
+
 struct lv2_mutex {
     uint32_t id;
     uint32_t protocol;
     bool recursive;
     uint32_t locks;
+    uint32_t owner;
     char name[9];
 };
 
@@ -71,6 +80,8 @@ struct lv2_ppu_thread {
 };
 
 struct lv2_boot {
+    struct lv2_semaphore semaphores[LV2_BOOT_SYNC_CAPACITY];
+    size_t semaphore_count;
     struct lv2_mutex mutexes[LV2_BOOT_SYNC_CAPACITY];
     size_t mutex_count;
     struct lv2_condition conditions[LV2_BOOT_SYNC_CAPACITY];
@@ -92,11 +103,17 @@ struct lv2_boot {
     uint32_t next_allocation;
 };
 
+#define LV2_BOOT_MAIN_PPU_ID UINT32_C(0x01000000)
 #define PS3_TIMEBASE_FREQUENCY UINT32_C(79800000)
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+struct lv2_semaphore *lv2_boot_get_semaphore(struct lv2_boot *lv2, uint32_t id);
+struct lv2_mutex *lv2_boot_get_mutex(struct lv2_boot *lv2, uint32_t id);
+const struct lv2_condition *lv2_boot_get_condition(const struct lv2_boot *lv2, uint32_t id);
+uint32_t lv2_boot_change_mutex(struct lv2_mutex *mutex, uint32_t thread_id, bool lock);
 
 uint32_t lv2_boot_create_ppu_thread(struct lv2_boot *lv2, struct guest_image *memory,
                                    const uint64_t args[8]);
