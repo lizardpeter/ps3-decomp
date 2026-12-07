@@ -19,7 +19,10 @@ jobs:
         run: |
           set -euo pipefail
           git lfs install --local
-          python3 tools/pup.py work/PS3UPDAT.PUP --download > work-inventory.json
+          mkdir -p work
+          firmware_url=$(python3 -c 'import json; print(json.load(open("firmware/4.93-retail.json"))["url"])')
+          curl --fail --silent --show-error --location --proto '=http,https' --max-time 120 "${firmware_url/https:/http:}" -o work/PS3UPDAT.PUP
+          python3 tools/pup.py work/PS3UPDAT.PUP > work/pup-inventory.json
           git lfs track 'firmware/PS3UPDAT.PUP'
           mv work/PS3UPDAT.PUP firmware/PS3UPDAT.PUP
           printf '\n!/firmware/PS3UPDAT.PUP\n' >> .gitignore
