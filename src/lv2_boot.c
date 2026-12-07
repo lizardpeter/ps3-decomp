@@ -9,6 +9,7 @@
 #define CELL_ENOMEM UINT32_C(0x80010004)
 #define CELL_ENOSYS UINT32_C(0x80010003)
 #define CELL_ESRCH UINT32_C(0x80010005)
+#define CELL_ENOENT UINT32_C(0x80010006)
 #define CELL_EDEADLK UINT32_C(0x80010008)
 #define CELL_EPERM UINT32_C(0x80010009)
 #define CELL_EFAULT UINT32_C(0x8001000d)
@@ -140,6 +141,9 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
 {
     printf("0x%08" PRIx64 " LV2 %" PRIu64, pc, number);
     switch (number) {
+    case 30:
+        puts(" _sys_process_get_paramsfo (VSH has no title PARAM.SFO)");
+        return CELL_ENOENT;
     case 95:
         puts(" _sys_lwmutex_create");
         return light_mutex_create(lv2, memory, args);
@@ -155,6 +159,9 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 105:
         puts(" sys_cond_create");
         return condition_create(lv2, memory, args[0], (uint32_t)args[1], args[2]);
+    case 147:
+        puts(" sys_time_get_timebase_frequency");
+        return PS3_TIMEBASE_FREQUENCY;
     case 348:
         puts(" sys_memory_allocate");
         return memory_allocate(lv2, memory, args[0], args[1], args[2]);

@@ -31,7 +31,20 @@ The optional input window can be lifted with [ps3recomp](https://github.com/sp00
 python /path/to/ps3recomp/tools/ppu_lifter.py work/lift-input/startup.bin --raw --base 0x10230 --toc 0x6f5558 --functions work/lift-input/ranges.json --single-file --jobs 1 --output work/lift
 ```
 
-## Run the native startup checkpoint
+## Build the native VSH continuation
+
+With the verified `vsh.elf`, use the same ps3recomp checkout linked above. The build translates the selected firmware routines to native C++ and links them with the VSH host.
+
+```sh
+python tools/build_vsh.py work/vsh.elf --sdk /path/to/ps3recomp
+./work/vsh-aot/ps3-vsh-boot work/vsh.elf
+```
+
+On Windows, add `--zig zig` to the build command and run `work/vsh-aot/ps3-vsh-boot.exe`. To cross-build a Windows executable, also pass `--target x86_64-windows-gnu`.
+
+The current build executes through shell arena initialization and reports the first unlifted branch. This is a console startup trace. The interactive checkpoint requires the original XMB's first RSX frame and a visible selection change after host input reaches the guest pad path.
+
+## Run the standalone TLS checkpoint
 
 Once you have the verified `vsh.elf`, build the host and pass it the ELF. On Linux x64 with GCC or Clang:
 

@@ -1,0 +1,23 @@
+#ifndef PS3_VSH_AOT_H
+#define PS3_VSH_AOT_H
+
+#include "lv2_boot.h"
+
+struct boot_thread {
+    uint64_t r[32];
+    uint64_t pc, lr;
+    uint32_t cr;
+};
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+bool vsh_aot_verify_image(struct guest_image *image);
+bool vsh_aot_run(struct boot_thread *thread, struct guest_image *image, struct lv2_boot *lv2);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

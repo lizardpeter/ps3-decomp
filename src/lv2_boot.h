@@ -36,7 +36,17 @@ struct lv2_boot {
     uint32_t next_allocation;
 };
 
+#define PS3_TIMEBASE_FREQUENCY UINT32_C(79800000)
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_t pc,
                       uint64_t number, const uint64_t args[6]);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

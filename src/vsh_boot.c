@@ -1,16 +1,10 @@
 #include "guest_image.h"
-#include "lv2_boot.h"
+#include "vsh_aot.h"
 #include "vsh_entry.h"
 
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
-
-struct boot_thread {
-    uint64_t r[32];
-    uint64_t pc, lr;
-    uint32_t cr;
-};
 
 static uint32_t read_word(void *memory, uint64_t address)
 {
@@ -524,13 +518,17 @@ static bool run_vsh(struct guest_image *memory)
     printf("VSH 4.93 native x64 startup, entry 0x%08" PRIx64 ", TOC 0x%08" PRIx64 "\n",
            thread.pc, thread.r[2]);
     vsh_startup(&thread, memory);
-    const bool success = vsh_tls_mutexes(&thread, memory, &lv2)
+    bool success = vsh_tls_mutexes(&thread, memory, &lv2)
         && vsh_tls_allocation(&thread, memory, &lv2)
         && vsh_tls_pool_init(&thread, memory, &lv2)
         && vsh_tls_publish_pool(&thread, memory)
         && vsh_tls_publish_control(&thread, memory, &lv2)
         && vsh_tls_take_slot(&thread, memory, &lv2)
         && vsh_tls_init_thread(&thread, memory);
+#ifdef PS3_VSH_AOT
+    if (success)
+        success = vsh_aot_run(&thread, memory, &lv2);
+#endif
     if (memory->faulted)
         fprintf(stderr, "Guest memory fault at 0x%08" PRIx64 "\n", memory->fault_address);
     printf("%s at guest PC 0x%08" PRIx64 " (%zu mutexes, %zu conditions, %zu lightweight mutexes)\n",

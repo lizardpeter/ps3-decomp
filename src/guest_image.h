@@ -22,11 +22,20 @@ struct guest_image {
     uint64_t fault_address;
 };
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+bool guest_match_code(struct guest_image *image, uint32_t address, uint32_t size, uint64_t expected);
 bool guest_load_vsh(struct guest_image *image, const char *path);
 bool guest_map(struct guest_image *image, uint32_t address, uint32_t size, bool writable);
 void guest_release(struct guest_image *image);
 uint8_t *guest_span(struct guest_image *image, uint64_t address, size_t size, bool write);
 uint64_t guest_read(struct guest_image *image, uint64_t address, size_t size);
 void guest_write(struct guest_image *image, uint64_t address, size_t size, uint64_t value);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

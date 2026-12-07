@@ -76,6 +76,17 @@ void guest_write(struct guest_image *image, uint64_t address, size_t size, uint6
         }
 }
 
+bool guest_match_code(struct guest_image *image, uint32_t address, uint32_t size, uint64_t expected)
+{
+    const uint8_t *data = guest_span(image, address, size, false);
+    if (!data)
+        return false;
+    uint64_t fingerprint = UINT64_C(14695981039346656037);
+    for (uint32_t byte = 0; byte < size; ++byte)
+        fingerprint = (fingerprint ^ data[byte]) * UINT64_C(1099511628211);
+    return fingerprint == expected;
+}
+
 static bool check_vsh_blocks(struct guest_image *image)
 {
     /* Reject ELFs whose compiled startup blocks differ from retail 4.93. */
@@ -99,16 +110,9 @@ static bool check_vsh_blocks(struct guest_image *image)
         {0x60c6f4, 0x20, UINT64_C(0xcce9e280d0b716a3)},
         {0x60c554, 0x6c, UINT64_C(0xc01da10eb9ae3ed4)},
     };
-    for (size_t index = 0; index < sizeof blocks / sizeof blocks[0]; ++index) {
-        const uint8_t *data = guest_span(image, blocks[index].address, blocks[index].size, false);
-        if (!data)
+    for (size_t index = 0; index < sizeof blocks / sizeof blocks[0]; ++index)
+        if (!guest_match_code(image, blocks[index].address, blocks[index].size, blocks[index].fingerprint))
             return false;
-        uint64_t fingerprint = UINT64_C(14695981039346656037);
-        for (size_t byte = 0; byte < blocks[index].size; ++byte)
-            fingerprint = (fingerprint ^ data[byte]) * UINT64_C(1099511628211);
-        if (fingerprint != blocks[index].fingerprint)
-            return false;
-    }
     return guest_read(image, 0x6d5ac8, 8) == UINT64_C(0x00010230006f5558);
 }
 
