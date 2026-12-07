@@ -1,3 +1,5 @@
 /work/
 *.PUP
 __pycache__/
+
+!/firmware/PS3UPDAT.PUP
