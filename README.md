@@ -47,4 +47,4 @@ zig cc -target x86_64-windows-gnu -std=c11 -O2 src/guest_image.c src/lv2_boot.c 
 .\work\ps3-vsh-boot.exe work/vsh.elf
 ```
 
-The host maps the original ELF and runs the first reconstructed VSH startup blocks as native C. It reports two guest mutex handles, the 64 KiB allocation used for TLS setup, and a deliberate stop before the next block at `0x0060a140`. [Firmware findings](docs/4.93-startup.md) records the addresses and module dependencies.
+The host maps the original ELF and runs the first reconstructed VSH startup blocks as native C. It initializes the 64 KiB TLS pool, takes a slot for the first PPU thread, copies the firmware TLS template, and stops before the timebase syscall at `0x0060c710`. [Firmware findings](docs/4.93-startup.md) records the addresses and module dependencies.

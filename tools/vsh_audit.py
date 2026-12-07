@@ -23,6 +23,11 @@ VSH_CODE = {
     "first_startup_callee_prefix": (0x60C5C0, 0x60C6E4),
     "tls_allocation_request": (0x60C474, 0x60C4AC),
     "tls_allocation_syscall": (0x60BF9C, 0x60C030),
+    "tls_pool_init": (0x60A140, 0x60A3B0),
+    "tls_list_lock_init": (0x60D078, 0x60D13C),
+    "tls_pool_take_slot": (0x60A4D4, 0x60A5AC),
+    "tls_copy_template": (0x60C554, 0x60C5C0),
+    "first_thread_tls_handoff": (0x60C6F0, 0x60C720),
 }
 
 

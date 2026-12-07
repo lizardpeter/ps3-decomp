@@ -88,6 +88,16 @@ static bool check_vsh_blocks(struct guest_image *image)
         {0x60c5c0, 0x128, UINT64_C(0xb9e6c10a76ffd4fe)},
         {0x60c474, 0x38, UINT64_C(0x6f7d57b7eda21b52)},
         {0x60bf9c, 0x94, UINT64_C(0x3da975a1fd189a56)},
+        {0x60a140, 0x270, UINT64_C(0x629193ee53842fbb)},
+        {0x60a3b0, 0x40, UINT64_C(0x6ba55e11b2d60f52)},
+        {0x60c030, 0x80, UINT64_C(0x70c5d47a2317302e)},
+        {0x60c4ac, 0xa8, UINT64_C(0x117dfd08ae18e2a9)},
+        {0x60d078, 0xc4, UINT64_C(0x18103100c1fc9901)},
+        {0x60c6e8, 0xc, UINT64_C(0xd355e779452104ac)},
+        {0x60c2f8, 0x64, UINT64_C(0x4eb96f174b8d9108)},
+        {0x60a4d4, 0xd8, UINT64_C(0x6d4a6e11215938c7)},
+        {0x60c6f4, 0x20, UINT64_C(0xcce9e280d0b716a3)},
+        {0x60c554, 0x6c, UINT64_C(0xc01da10eb9ae3ed4)},
     };
     for (size_t index = 0; index < sizeof blocks / sizeof blocks[0]; ++index) {
         const uint8_t *data = guest_span(image, blocks[index].address, blocks[index].size, false);

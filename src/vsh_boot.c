@@ -4,6 +4,7 @@
 
 #include <inttypes.h>
 #include <stdio.h>
+#include <string.h>
 
 struct boot_thread {
     uint64_t r[32];
@@ -216,6 +217,288 @@ static bool vsh_tls_allocation(struct boot_thread *thread, struct guest_image *m
     return !memory->faulted;
 }
 
+#define VSH_POOL_MAGIC UINT64_C(0xdeadbeefabadcafe)
+
+static bool vsh_tls_pool_init(struct boot_thread *thread, struct guest_image *memory,
+                              struct lv2_boot *lv2)
+{
+    uint64_t *r = thread->r;
+    const uint64_t sp = r[1];
+    const uint64_t out = r[3], base = r[4], length = r[5], chunk = r[6];
+    const uint64_t alignment = r[7] < 4 ? 4 : r[7];
+    const uint64_t attr = sp - 0x48;
+
+    /* 0x60a140 uses save slots below r1 without opening a new frame. */
+    for (unsigned index = 28; index <= 31; ++index)
+        guest_write(memory, sp - 0x20 + (index - 28) * 8, 8, r[index]);
+    guest_write(memory, sp + 0x10, 8, thread->lr);
+    if (!out || !base || (base & 7) || (alignment & (alignment - 1))
+        || !chunk || chunk >= length || length > UINT32_MAX || base > UINT32_MAX
+        || alignment > length || !guest_span(memory, base, (size_t)length, true)) {
+        thread->pc = 0x60a16c;
+        return false;
+    }
+
+    const uint64_t first_offset = ((base + 40 + alignment - 1) & ~(alignment - 1)) - base;
+    const uint64_t stride = (chunk + alignment - 1) & ~(alignment - 1);
+    if (first_offset + stride > length) {
+        thread->pc = 0x60a16c;
+        return false;
+    }
+    const uint64_t available = (length - first_offset) / stride;
+    guest_write(memory, base, 8, VSH_POOL_MAGIC);
+    guest_write(memory, out, 4, base);
+    guest_write(memory, base + 8, 8, 0);
+    guest_write(memory, base + 0x10, 4, length);
+    guest_write(memory, base + 0x14, 4, 0);
+    guest_write(memory, base + 0x18, 4, stride);
+    guest_write(memory, base + 0x1c, 4, first_offset);
+    for (uint64_t index = 0; index < available; ++index) {
+        guest_write(memory, base + 8, 8, index + 1);
+        guest_write(memory, base + first_offset + index * stride, 4, index + 1);
+    }
+
+    const uint32_t name = toc_word(thread, memory, 0x4f74);
+    const uint64_t label = guest_read(memory, name, 8) & ~UINT64_C(0xff);
+    guest_write(memory, attr, 4, 2);
+    guest_write(memory, attr + 4, 4, 0x20);
+    guest_write(memory, attr + 8, 4, 0x200);
+    guest_write(memory, attr + 12, 4, 0x2000);
+    guest_write(memory, attr + 16, 8, 0);
+    guest_write(memory, attr + 24, 4, 0);
+    guest_write(memory, attr + 32, 8, label);
+    r[3] = base + 0x20;
+    r[4] = attr;
+    r[11] = 100;
+    if (!run_syscall(thread, memory, lv2, 0x60a348)) {
+        if (!memory->faulted)
+            thread->pc = 0x60a16c;
+        return false;
+    }
+
+    const uint64_t cond_attr = sp - 0x60;
+    guest_write(memory, cond_attr, 4, 0x200);
+    guest_write(memory, cond_attr + 16, 8, label);
+    r[3] = base + 0x24;
+    r[4] = guest_read(memory, base + 0x20, 4);
+    r[5] = cond_attr;
+    r[11] = 105;
+    if (!run_syscall(thread, memory, lv2, 0x60a388)) {
+        if (!memory->faulted)
+            thread->pc = 0x60a3a0;
+        return false;
+    }
+
+    compare_zero(thread, 7, 0);
+    r[0] = guest_read(memory, sp + 0x10, 8);
+    thread->lr = r[0];
+    for (unsigned index = 28; index <= 31; ++index)
+        r[index] = guest_read(memory, sp - 0x20 + (index - 28) * 8, 8);
+    thread->pc = thread->lr;
+    return !memory->faulted;
+}
+
+static bool vsh_tls_publish_pool(struct boot_thread *thread, struct guest_image *memory)
+{
+    uint64_t *r = thread->r;
+    const uint64_t sp = r[1];
+    r[31] = r[3];
+    compare_zero(thread, 7, (uint32_t)r[3]);
+    r[3] = guest_read(memory, r[28], 4);
+    link_branch(thread, 0x60c078, 0x60a3b0);
+    const uint64_t base = r[3];
+
+    /* 0x60a3b0 returns the number of available chunks after checking the tag. */
+    r[9] = VSH_POOL_MAGIC;
+    r[11] = 0;
+    if (base && guest_read(memory, base, 8) == VSH_POOL_MAGIC)
+        r[11] = guest_read(memory, base + 8, 8);
+    r[3] = r[11];
+    thread->pc = thread->lr;
+
+    r[9] = toc_word(thread, memory, 0x4f58);
+    guest_write(memory, r[9], 8, r[3]);
+    r[3] = (uint64_t)(int64_t)(int32_t)r[31];
+    r[0] = guest_read(memory, sp + 0xb0, 8);
+    thread->lr = r[0];
+    for (unsigned index = 27; index <= 31; ++index)
+        r[index] = guest_read(memory, sp + 0x78 + (index - 27) * 8, 8);
+    r[1] += 0xa0;
+    thread->pc = thread->lr;
+
+    printf("TLS pool 0x%08" PRIx64 ": %" PRIu64 " available slots, stride 0x%" PRIx64 "\n",
+           base, r[11], guest_read(memory, base + 0x18, 4));
+    return !memory->faulted;
+}
+
+static bool vsh_tls_publish_control(struct boot_thread *thread, struct guest_image *memory,
+                                    struct lv2_boot *lv2)
+{
+    uint64_t *r = thread->r;
+    const uint64_t sp = r[1];
+    const uint64_t attr = sp + 0x78;
+    const uint32_t root = toc_word(thread, memory, 0x4f64);
+    const uint32_t control = toc_word(thread, memory, 0x4f54);
+    const uint32_t name = toc_word(thread, memory, 0x4f3c);
+
+    /* 0x60c4d4 publishes the initial TLS pool before creating its list lock. */
+    guest_write(memory, root + 4, 4, guest_read(memory, sp + 0x74, 4));
+    guest_write(memory, root, 4, guest_read(memory, sp + 0x70, 4));
+    guest_write(memory, attr, 4, 2);
+    guest_write(memory, attr + 4, 4, 0x20);
+    guest_write(memory, attr + 8, 8, guest_read(memory, name, 8) & ~UINT64_C(0xff));
+    r[3] = control;
+    r[4] = attr;
+    link_branch(thread, 0x60c51c, 0x60d078);
+
+    guest_write(memory, sp - 8, 8, r[31]);
+    guest_write(memory, sp - 0x10, 8, r[30]);
+    guest_write(memory, sp + 0x10, 8, thread->lr);
+    r[31] = r[3];
+    r[30] = r[4];
+    r[3] = sp - 0x20;
+    r[4] = guest_read(memory, attr, 4);
+    r[5] = control;
+    r[6] = 0x80000001;
+    r[7] = guest_read(memory, attr + 8, 8);
+    r[8] = 0;
+    r[11] = 95;
+    if (!run_syscall(thread, memory, lv2, 0x60d0e8)) {
+        if (!memory->faulted)
+            thread->pc = 0x60d0c4;
+        return false;
+    }
+
+    guest_write(memory, control, 4, UINT32_MAX);
+    guest_write(memory, control + 4, 4, 0);
+    guest_write(memory, control + 8, 4,
+                guest_read(memory, attr, 4) | guest_read(memory, attr + 4, 4));
+    guest_write(memory, control + 12, 4, 0);
+    guest_write(memory, control + 16, 4, guest_read(memory, sp - 0x20, 4));
+    r[0] = guest_read(memory, sp + 0x10, 8);
+    thread->lr = r[0];
+    r[30] = guest_read(memory, sp - 0x10, 8);
+    r[31] = guest_read(memory, sp - 8, 8);
+    thread->pc = thread->lr;
+
+    compare_zero(thread, 7, 0);
+    r[0] = guest_read(memory, sp + 0xb0, 8);
+    r[31] = guest_read(memory, sp + 0x98, 8);
+    r[1] += 0xa0;
+    thread->lr = r[0];
+    thread->pc = thread->lr;
+    link_branch(thread, 0x60c6f0, 0x60c2f8);
+    return !memory->faulted;
+}
+
+static bool vsh_tls_take_slot(struct boot_thread *thread, struct guest_image *memory,
+                              struct lv2_boot *lv2)
+{
+    uint64_t *r = thread->r;
+    open_frame(thread, memory, 0xa0);
+    guest_write(memory, r[1] + 0xb0, 8, thread->lr);
+    for (unsigned index = 27; index <= 31; ++index)
+        guest_write(memory, r[1] + 0x78 + (index - 27) * 8, 8, r[index]);
+    const uint32_t root = toc_word(thread, memory, 0x4f64);
+    const uint64_t pool = guest_read(memory, root, 4);
+    r[3] = pool;
+    link_branch(thread, 0x60c320, 0x60a4d4);
+
+    const uint64_t sp = r[1];
+    guest_write(memory, sp - 0x18, 8, r[29]);
+    guest_write(memory, sp - 8, 8, r[31]);
+    guest_write(memory, sp + 0x10, 8, thread->lr);
+    if (!pool || guest_read(memory, pool, 8) != VSH_POOL_MAGIC) {
+        thread->pc = 0x60c35c;
+        return false;
+    }
+    const uint64_t mutex = guest_read(memory, pool + 0x20, 4);
+    r[3] = mutex;
+    r[4] = 0;
+    r[11] = 102;
+    if (!run_syscall(thread, memory, lv2, 0x60a538))
+        return false;
+
+    const uint64_t free_count = guest_read(memory, pool + 8, 8);
+    const uint64_t head = guest_read(memory, pool + 0x14, 4);
+    const uint64_t stride = guest_read(memory, pool + 0x18, 4);
+    const uint64_t first = guest_read(memory, pool + 0x1c, 4);
+    const uint64_t length = guest_read(memory, pool + 0x10, 4);
+    if (memory->faulted || !stride || first >= length
+        || (free_count && head >= (length - first) / stride)) {
+        thread->pc = 0x60a53c;
+        return false;
+    }
+    const uint64_t slot = free_count ? pool + first + head * stride : 0;
+    if (slot) {
+        guest_write(memory, pool + 8, 8, free_count - 1);
+        guest_write(memory, pool + 0x14, 4, guest_read(memory, slot, 4));
+    }
+    r[3] = mutex;
+    r[11] = 104;
+    if (!run_syscall(thread, memory, lv2, slot ? 0x60a580 : 0x60a5a0))
+        return false;
+
+    r[3] = slot;
+    r[0] = guest_read(memory, sp + 0x10, 8);
+    thread->lr = r[0];
+    r[29] = guest_read(memory, sp - 0x18, 8);
+    r[31] = guest_read(memory, sp - 8, 8);
+    thread->pc = thread->lr;
+    if (!slot) {
+        thread->pc = 0x60c35c;
+        return false;
+    }
+
+    r[0] = guest_read(memory, sp + 0xb0, 8);
+    thread->lr = r[0];
+    for (unsigned index = 27; index <= 31; ++index)
+        r[index] = guest_read(memory, sp + 0x78 + (index - 27) * 8, 8);
+    r[1] += 0xa0;
+    thread->pc = thread->lr;
+    return !memory->faulted;
+}
+
+static bool vsh_tls_init_thread(struct boot_thread *thread, struct guest_image *memory)
+{
+    uint64_t *r = thread->r;
+    const uint64_t slot = (uint32_t)r[3];
+    r[31] = slot;
+    link_branch(thread, 0x60c704, 0x60c554);
+    open_frame(thread, memory, 0x90);
+    const uint64_t sp = r[1];
+    guest_write(memory, sp + 0x70, 8, r[28]);
+    guest_write(memory, sp + 0x78, 8, r[29]);
+    guest_write(memory, sp + 0xa0, 8, thread->lr);
+
+    const uint32_t tls_info = toc_word(thread, memory, 0x4f5c);
+    const uint64_t destination = slot + 0x30;
+    const uint64_t source = guest_read(memory, tls_info + 4, 4);
+    const uint64_t initialized = guest_read(memory, tls_info + 12, 4);
+    const uint64_t total = guest_read(memory, tls_info + 16, 8);
+    if (total < initialized || total > UINT32_MAX || memory->faulted)
+        return false;
+    const uint8_t *input = guest_span(memory, source, (size_t)initialized, false);
+    uint8_t *output = guest_span(memory, destination, (size_t)total, true);
+    if (!input || !output)
+        return false;
+    memmove(output, input, (size_t)initialized);
+    memset(output + initialized, 0, (size_t)(total - initialized));
+
+    r[0] = guest_read(memory, sp + 0xa0, 8);
+    r[28] = guest_read(memory, sp + 0x70, 8);
+    r[29] = guest_read(memory, sp + 0x78, 8);
+    r[1] += 0x90;
+    thread->lr = r[0];
+    thread->pc = thread->lr;
+    guest_write(memory, slot, 8, r[21]);
+    r[11] = 147;
+    thread->pc = 0x60c710;
+    printf("Initial PPU TLS slot 0x%08" PRIx64 ", template %" PRIu64 " bytes, zero-fill %" PRIu64 " bytes\n",
+           slot, initialized, total - initialized);
+    return !memory->faulted;
+}
+
 static bool run_vsh(struct guest_image *memory)
 {
     const uint32_t stack_base = 0xd0000000;
@@ -242,16 +525,17 @@ static bool run_vsh(struct guest_image *memory)
            thread.pc, thread.r[2]);
     vsh_startup(&thread, memory);
     const bool success = vsh_tls_mutexes(&thread, memory, &lv2)
-        && vsh_tls_allocation(&thread, memory, &lv2);
+        && vsh_tls_allocation(&thread, memory, &lv2)
+        && vsh_tls_pool_init(&thread, memory, &lv2)
+        && vsh_tls_publish_pool(&thread, memory)
+        && vsh_tls_publish_control(&thread, memory, &lv2)
+        && vsh_tls_take_slot(&thread, memory, &lv2)
+        && vsh_tls_init_thread(&thread, memory);
     if (memory->faulted)
         fprintf(stderr, "Guest memory fault at 0x%08" PRIx64 "\n", memory->fault_address);
-    if (success) {
-        printf("TLS setup arguments: out=0x%08" PRIx64 ", memory=0x%08" PRIx64
-               ", size=0x%" PRIx64 ", thread bytes=0x%" PRIx64 ", alignment=%" PRIu64 "\n",
-               thread.r[3], thread.r[4], thread.r[5], thread.r[6], thread.r[7]);
-    }
-    printf("%s at guest PC 0x%08" PRIx64 " (%zu mutexes created)\n",
-           success ? "Next block" : "Startup stopped", thread.pc, lv2.mutex_count);
+    printf("%s at guest PC 0x%08" PRIx64 " (%zu mutexes, %zu conditions, %zu lightweight mutexes)\n",
+           success ? "Next block" : "Startup stopped", thread.pc,
+           lv2.mutex_count, lv2.condition_count, lv2.light_mutex_count);
     return success;
 }
 
