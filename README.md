@@ -4,13 +4,14 @@ This project studies the original PS3 VSH shell and LV2 kernel from Sony's retai
 
 ## Firmware input
 
-[4.93 retail firmware pin](firmware/4.93-retail.json) records the official Sony download URL, file size, and SHA-256. The same pin was verified against the attached `PS3UPDAT.PUP`. The local firmware and generated binaries belong in `work/`.
+[4.93 retail firmware pin](firmware/4.93-retail.json) records the official Sony download URL, file size, and SHA-256. The same pin was verified against the attached `PS3UPDAT.PUP`. The firmware is tracked at `firmware/PS3UPDAT.PUP` using Git LFS. Extracted firmware and generated binaries belong in `work/`.
 
-With Python 3.11 or later, supply your local PUP path or use `--download` to fetch the pinned file from Sony when the path is missing.
+With Git LFS and Python 3.11 or later, pull and verify the pinned firmware.
 
 ```sh
+git lfs pull --include='firmware/PS3UPDAT.PUP'
 mkdir -p work
-python tools/pup.py work/PS3UPDAT.PUP --download --extract-update work/update > work/pup-inventory.json
+python tools/pup.py firmware/PS3UPDAT.PUP --extract-update work/update > work/pup-inventory.json
 ```
 
 ## Reproduce the startup analysis
