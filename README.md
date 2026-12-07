@@ -16,7 +16,7 @@ python tools/pup.py firmware/PS3UPDAT.PUP --extract-update work/update > work/pu
 
 ## Reproduce the startup analysis
 
-1. Install the PUP in RPCS3 and use the resulting `dev_flash/vsh/module/vsh.self`. Extract `lv2_kernel.self` independently from the `CORE_OS_PACKAGE.pkg` in `work/update`. The verified Linux path used [ps3tools](https://github.com/SophieGer/ps3tools/tree/fa0f1f58781f2c832851bfb898179fc49ff043b1) `unpkg` with its external firmware package configuration, then `cosunpkg` on the resulting `content` file.
+1. Use [ps3tools](https://github.com/SophieGer/ps3tools/tree/fa0f1f58781f2c832851bfb898179fc49ff043b1) `unpkg` with its external firmware package configuration to decode the `dev_flash_*.tar.aa.*` packages in `work/update`. Extract each resulting `content` tar into the same directory and locate `dev_flash/vsh/module/vsh.self`. Decode `CORE_OS_PACKAGE.pkg` separately and run `cosunpkg` on its `content` file to obtain `lv2_kernel.self`.
 2. Convert both SELF files to ELF with [ida_console_py_ps3](https://github.com/zecoxao/ida_console_py_ps3/tree/ecd2f5bed174476ac8e3a22b3cadc78e3620dde1) using `python loaders/ps3lib/sce.py INPUT.self OUTPUT.elf`.
 3. Run the audit. It checks both ELF hashes before decoding the startup instructions and walking the VSH library tables.
 
@@ -42,7 +42,17 @@ python tools/build_vsh.py work/vsh.elf --sdk /path/to/ps3recomp
 
 On Windows, add `--zig zig` to the build command and run `work/vsh-aot/ps3-vsh-boot.exe`. To cross-build a Windows executable, also pass `--target x86_64-windows-gnu`.
 
-The current build executes through shell arena initialization and reports the first unlifted branch. This is a console startup trace. The interactive checkpoint requires the original XMB's first RSX frame and a visible selection change after host input reaches the guest pad path.
+The current build executes shell initialization and begins the original VSH constructor list. The build accepts repeated `--expand 0xADDRESS` arguments to include direct control flow from additional guest entry points. This is a console startup trace. The interactive checkpoint requires the original XMB's first RSX frame and a visible selection change after host input reaches the guest pad path.
+
+## Prepare the original XMB modules
+
+Convert `explore_plugin.sprx`, `xmb_plugin.sprx`, `vshmain_ext.sprx`, and `vshmain_util.sprx` from `dev_flash/vsh/module` to ELF as above. Place them alongside `vsh.elf`.
+
+```sh
+python tools/vsh_modules.py work/vsh.elf work --sdk /path/to/ps3recomp --output work/xmb-modules
+```
+
+The output contains relocated module images and a JSON manifest of exports, candidate function bindings, and unresolved entries. The bases in this report are chosen for offline preparation. Live module loading and binding remain pending.
 
 ## Run the standalone TLS checkpoint
 

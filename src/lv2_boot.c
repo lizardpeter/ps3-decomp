@@ -13,6 +13,8 @@
 #define CELL_EDEADLK UINT32_C(0x80010008)
 #define CELL_EPERM UINT32_C(0x80010009)
 #define CELL_EFAULT UINT32_C(0x8001000d)
+#define CELL_EEXIST UINT32_C(0x80010014)
+#define CELL_EISCONN UINT32_C(0x80010015)
 
 static uint32_t mutex_create(struct lv2_boot *lv2, struct guest_image *memory,
                              uint64_t out, uint64_t attr)
@@ -115,6 +117,136 @@ static uint32_t light_mutex_create(struct lv2_boot *lv2, struct guest_image *mem
     return 0;
 }
 
+static uint32_t rwlock_create(struct lv2_boot *lv2, struct guest_image *memory,
+                              uint64_t out, uint64_t attr)
+{
+    const uint8_t *data = guest_span(memory, attr, 32, false);
+    if (!data || !guest_span(memory, out, 4, true))
+        return CELL_EFAULT;
+    const uint32_t protocol = (uint32_t)guest_read(memory, attr, 4);
+    const uint32_t shared = (uint32_t)guest_read(memory, attr + 4, 4);
+    if ((protocol != 1 && protocol != 2) || shared != 0x200)
+        return CELL_EINVAL;
+    if (lv2->rwlock_count == LV2_BOOT_SYNC_CAPACITY)
+        return CELL_EAGAIN;
+
+    struct lv2_rwlock *lock = &lv2->rwlocks[lv2->rwlock_count];
+    lock->id = UINT32_C(0x88000000) + (uint32_t)lv2->rwlock_count * 0x100;
+    lock->protocol = protocol;
+    lock->readers = 0;
+    memcpy(lock->name, data + 24, 8);
+    lock->name[8] = '\0';
+    guest_write(memory, out, 4, lock->id);
+    ++lv2->rwlock_count;
+    printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (%s)\n", out, lock->id, lock->name);
+    return 0;
+}
+
+/* All read acquisitions in this host belong to its single PPU thread. */
+static uint32_t rwlock_change_read(struct lv2_boot *lv2, uint32_t id, bool acquire)
+{
+    for (size_t index = 0; index < lv2->rwlock_count; ++index) {
+        struct lv2_rwlock *lock = &lv2->rwlocks[index];
+        if (lock->id != id)
+            continue;
+        if (acquire) {
+            if (lock->readers == UINT32_MAX)
+                return CELL_EAGAIN;
+            ++lock->readers;
+        } else {
+            if (!lock->readers)
+                return CELL_EPERM;
+            --lock->readers;
+        }
+        return 0;
+    }
+    return CELL_ESRCH;
+}
+
+static uint32_t event_queue_create(struct lv2_boot *lv2, struct guest_image *memory,
+                                   const uint64_t args[6])
+{
+    const uint64_t out = args[0], attr = args[1], key = args[2];
+    const uint32_t capacity = (uint32_t)args[3];
+    const uint8_t *data = guest_span(memory, attr, 16, false);
+    if (!data || !guest_span(memory, out, 4, true))
+        return CELL_EFAULT;
+    const uint32_t protocol = (uint32_t)guest_read(memory, attr, 4);
+    const uint32_t type = (uint32_t)guest_read(memory, attr + 4, 4);
+    if ((protocol != 1 && protocol != 2) || (type != 1 && type != 2)
+        || capacity == 0 || capacity > 127)
+        return CELL_EINVAL;
+    if (key) {
+        for (size_t index = 0; index < lv2->event_queue_count; ++index)
+            if (lv2->event_queues[index].key == key)
+                return CELL_EEXIST;
+    }
+    if (lv2->event_queue_count == LV2_BOOT_SYNC_CAPACITY)
+        return CELL_EAGAIN;
+
+    struct lv2_event_queue *queue = &lv2->event_queues[lv2->event_queue_count];
+    queue->id = UINT32_C(0x8d000000) + (uint32_t)lv2->event_queue_count * 0x100;
+    queue->key = key;
+    queue->protocol = protocol;
+    queue->type = type;
+    queue->capacity = capacity;
+    memcpy(queue->name, data + 8, 8);
+    queue->name[8] = '\0';
+    guest_write(memory, out, 4, queue->id);
+    ++lv2->event_queue_count;
+    printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (%s, capacity %" PRIu32 ")\n",
+           out, queue->id, queue->name, capacity);
+    return 0;
+}
+
+static uint32_t event_port_create(struct lv2_boot *lv2, struct guest_image *memory,
+                                  uint64_t out, uint32_t type, uint64_t name)
+{
+    if (!guest_span(memory, out, 4, true))
+        return CELL_EFAULT;
+    if (type != 1 && type != 3)
+        return CELL_EINVAL;
+    if (lv2->event_port_count == LV2_BOOT_SYNC_CAPACITY)
+        return CELL_EAGAIN;
+
+    struct lv2_event_port *port = &lv2->event_ports[lv2->event_port_count];
+    port->id = UINT32_C(0x0e000000) + (uint32_t)lv2->event_port_count * 0x100;
+    port->type = type;
+    port->name = name;
+    port->queue_id = 0;
+    guest_write(memory, out, 4, port->id);
+    ++lv2->event_port_count;
+    printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 "\n", out, port->id);
+    return 0;
+}
+
+static uint32_t event_port_connect(struct lv2_boot *lv2, uint32_t port_id, uint64_t queue_ref,
+                                   bool ipc)
+{
+    if (ipc && !queue_ref)
+        return CELL_EINVAL;
+    size_t port_index = 0;
+    while (port_index < lv2->event_port_count && lv2->event_ports[port_index].id != port_id)
+        ++port_index;
+    size_t queue_index = 0;
+    while (queue_index < lv2->event_queue_count) {
+        const struct lv2_event_queue *queue = &lv2->event_queues[queue_index];
+        if ((ipc ? queue->key : queue->id) == queue_ref)
+            break;
+        ++queue_index;
+    }
+    if (port_index == lv2->event_port_count || queue_index == lv2->event_queue_count)
+        return CELL_ESRCH;
+    struct lv2_event_port *port = &lv2->event_ports[port_index];
+    if (port->type != (ipc ? 3u : 1u))
+        return CELL_EINVAL;
+    if (port->queue_id)
+        return CELL_EISCONN;
+    port->queue_id = lv2->event_queues[queue_index].id;
+    printf("  port 0x%08" PRIx32 " connected to queue 0x%08" PRIx32 "\n", port_id, port->queue_id);
+    return 0;
+}
+
 static uint32_t memory_allocate(struct lv2_boot *lv2, struct guest_image *memory,
                                 uint64_t size, uint64_t flags, uint64_t out)
 {
@@ -159,6 +291,28 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 105:
         puts(" sys_cond_create");
         return condition_create(lv2, memory, args[0], (uint32_t)args[1], args[2]);
+    case 120:
+        puts(" sys_rwlock_create");
+        return rwlock_create(lv2, memory, args[0], args[1]);
+    case 122:
+    case 123:
+        puts(number == 122 ? " sys_rwlock_rlock" : " sys_rwlock_tryrlock");
+        return rwlock_change_read(lv2, (uint32_t)args[0], true);
+    case 124:
+        puts(" sys_rwlock_runlock");
+        return rwlock_change_read(lv2, (uint32_t)args[0], false);
+    case 128:
+        puts(" sys_event_queue_create");
+        return event_queue_create(lv2, memory, args);
+    case 134:
+        puts(" sys_event_port_create");
+        return event_port_create(lv2, memory, args[0], (uint32_t)args[1], args[2]);
+    case 136:
+        puts(" sys_event_port_connect_local");
+        return event_port_connect(lv2, (uint32_t)args[0], (uint32_t)args[1], false);
+    case 140:
+        puts(" sys_event_port_connect_ipc");
+        return event_port_connect(lv2, (uint32_t)args[0], args[1], true);
     case 147:
         puts(" sys_time_get_timebase_frequency");
         return PS3_TIMEBASE_FREQUENCY;

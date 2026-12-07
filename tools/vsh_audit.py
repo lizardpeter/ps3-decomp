@@ -38,6 +38,11 @@ class Image:
         source.seek(0)
         elf = ELFFile(source)
         self.entry = elf.header.e_entry
+        self.executable_sections = [
+            (section["sh_addr"], section["sh_addr"] + section["sh_size"])
+            for section in elf.iter_sections()
+            if section["sh_flags"] & 4 and section["sh_type"] != "SHT_NOBITS"
+        ]
         self.segments = [
             (segment["p_vaddr"], segment.data())
             for segment in elf.iter_segments(type="PT_LOAD")

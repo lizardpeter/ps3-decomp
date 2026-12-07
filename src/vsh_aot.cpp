@@ -15,6 +15,7 @@ struct Dispatch {
     lv2_boot *lv2;
     uint64_t stop_pc{};
     const char *reason{};
+    unsigned completed_constructors{};
 };
 
 thread_local Dispatch *active;
@@ -46,7 +47,7 @@ static uint64_t read_memory(uint64_t address, size_t size)
 {
     const uint64_t value = guest_read(active->memory, address, size);
     if (active->memory->faulted)
-        vsh_aot_stop(&active->cpu, active->cpu.cia, "guest memory fault");
+        vsh_aot_stop(&active->cpu, active->cpu.cia, "guest read fault");
     return value;
 }
 
@@ -54,7 +55,7 @@ static void write_memory(uint64_t address, size_t size, uint64_t value)
 {
     guest_write(active->memory, address, size, value);
     if (active->memory->faulted)
-        vsh_aot_stop(&active->cpu, active->cpu.cia, "guest memory fault");
+        vsh_aot_stop(&active->cpu, active->cpu.cia, "guest write fault");
 }
 
 extern "C" uint8_t vm_read8(uint64_t address) { return static_cast<uint8_t>(read_memory(address, 1)); }
@@ -111,11 +112,6 @@ extern "C" void ps3_indirect_call_to(ppu_context *ctx, uint32_t target)
     vsh_aot_stop(ctx, target, "unlifted indirect branch target");
 }
 
-extern "C" void ps3_indirect_call(ppu_context *ctx)
-{
-    ps3_indirect_call_to(ctx, static_cast<uint32_t>(ctx->ctr));
-}
-
 static void run_lifted(ppu_context *ctx, uint32_t address)
 {
     ps3_indirect_call_to(ctx, address);
@@ -124,6 +120,22 @@ static void run_lifted(ppu_context *ctx, uint32_t address)
         g_trampoline_fn = nullptr;
         next(ctx);
     }
+}
+
+extern "C" void ps3_indirect_call(ppu_context *ctx)
+{
+    const auto target = static_cast<uint32_t>(ctx->ctr);
+    if (ctx->cia != 0x10658) {
+        ps3_indirect_call_to(ctx, target);
+        return;
+    }
+    const auto stack = ctx->gpr[1];
+    std::printf("VSH constructor %u at 0x%08" PRIx32 "\n",
+                active->completed_constructors + 1, target);
+    run_lifted(ctx, target);
+    if (ctx->gpr[1] != stack)
+        vsh_aot_stop(ctx, 0x10658, "constructor stack imbalance");
+    ++active->completed_constructors;
 }
 
 static void dispatch(Dispatch *state, uint32_t address)
@@ -159,5 +171,7 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
     g_trampoline_fn = nullptr;
     active = nullptr;
     std::printf("AOT PPU r13 = 0x%08" PRIx64 "\n", thread->r[13]);
+    std::printf("AOT PPU r2 = 0x%08" PRIx64 "\n", thread->r[2]);
+    std::printf("VSH constructors completed: %u\n", state.completed_constructors);
     return state.reason == nullptr;
 }

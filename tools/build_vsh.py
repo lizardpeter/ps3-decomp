@@ -16,6 +16,7 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "work" / "vsh-aot")
     parser.add_argument("--zig", help="path to Zig for native or cross builds")
     parser.add_argument("--target", choices=("x86_64-windows-gnu",), help="cross target for Zig")
+    parser.add_argument("--expand", action="append", default=[], help="additional guest entry to lift")
     args = parser.parse_args()
     if args.target and not args.zig:
         parser.error("--target requires --zig")
@@ -27,6 +28,7 @@ def main():
     subprocess.run([
         sys.executable, str(ROOT / "tools" / "vsh_lift.py"), str(args.elf),
         "--sdk", str(sdk), "--output", str(output),
+        *(argument for address in args.expand for argument in ("--expand", address)),
     ], check=True)
 
     cc = [args.zig, "cc"] if args.zig else [os.environ.get("CC", "cc")]
