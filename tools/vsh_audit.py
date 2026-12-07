@@ -21,6 +21,8 @@ VSH_CODE = {
     "entry": (0x10230, 0x10254),
     "startup": (0x10338, 0x1050C),
     "first_startup_callee_prefix": (0x60C5C0, 0x60C6E4),
+    "tls_allocation_request": (0x60C474, 0x60C4AC),
+    "tls_allocation_syscall": (0x60BF9C, 0x60C030),
 }
 
 

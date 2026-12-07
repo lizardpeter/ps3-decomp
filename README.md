@@ -31,4 +31,20 @@ The optional input window can be lifted with [ps3recomp](https://github.com/sp00
 python /path/to/ps3recomp/tools/ppu_lifter.py work/lift-input/startup.bin --raw --base 0x10230 --toc 0x6f5558 --functions work/lift-input/ranges.json --single-file --jobs 1 --output work/lift
 ```
 
-The first native C implementation is in [src/vsh_entry.c](src/vsh_entry.c). It models the initial PPU state and guest memory effects up to the first linked branch. [Firmware findings](docs/4.93-startup.md) records the startup addresses and module dependencies.
+## Run the native startup checkpoint
+
+Once you have the verified `vsh.elf`, build the host and pass it the ELF. On Linux x64 with GCC or Clang:
+
+```sh
+cc -std=c11 -O2 src/*.c -o work/ps3-vsh-boot
+./work/ps3-vsh-boot work/vsh.elf
+```
+
+For Windows x64, build with Zig's C compiler and run the resulting executable:
+
+```powershell
+zig cc -target x86_64-windows-gnu -std=c11 -O2 src/guest_image.c src/lv2_boot.c src/vsh_entry.c src/vsh_boot.c -o work/ps3-vsh-boot.exe
+.\work\ps3-vsh-boot.exe work/vsh.elf
+```
+
+The host maps the original ELF and runs the first reconstructed VSH startup blocks as native C. It reports two guest mutex handles, the 64 KiB allocation used for TLS setup, and a deliberate stop before the next block at `0x0060a140`. [Firmware findings](docs/4.93-startup.md) records the addresses and module dependencies.

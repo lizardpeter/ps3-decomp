@@ -1,0 +1,172 @@
+#include "guest_image.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint64_t read_be(const uint8_t *data, size_t size)
+{
+    uint64_t value = 0;
+    for (size_t index = 0; index < size; ++index)
+        value = (value << 8) | data[index];
+    return value;
+}
+
+bool guest_map(struct guest_image *image, uint32_t address, uint32_t size, bool writable)
+{
+    const uint64_t end = (uint64_t)address + size;
+    if (address < 0x10000 || size == 0 || end > UINT64_C(0x100000000)
+        || image->count == GUEST_REGION_COUNT)
+        return false;
+
+    for (size_t index = 0; index < image->count; ++index) {
+        const struct guest_region *region = &image->regions[index];
+        if (end > region->base && address < (uint64_t)region->base + region->size)
+            return false;
+    }
+
+    uint8_t *data = calloc(size, 1);
+    if (!data)
+        return false;
+    image->regions[image->count++] = (struct guest_region){address, size, data, writable};
+    return true;
+}
+
+void guest_release(struct guest_image *image)
+{
+    for (size_t index = 0; index < image->count; ++index)
+        free(image->regions[index].data);
+    *image = (struct guest_image){0};
+}
+
+uint8_t *guest_span(struct guest_image *image, uint64_t address, size_t size, bool write)
+{
+    for (size_t index = 0; index < image->count; ++index) {
+        const struct guest_region *region = &image->regions[index];
+        if (address >= region->base && size <= region->size
+            && address - region->base <= region->size - size && (!write || region->writable))
+            return region->data + (size_t)(address - region->base);
+    }
+    return NULL;
+}
+
+static uint8_t *checked_span(struct guest_image *image, uint64_t address, size_t size, bool write)
+{
+    uint8_t *data = guest_span(image, address, size, write);
+    if (!data && !image->faulted) {
+        image->faulted = true;
+        image->fault_address = address;
+    }
+    return data;
+}
+
+uint64_t guest_read(struct guest_image *image, uint64_t address, size_t size)
+{
+    const uint8_t *data = checked_span(image, address, size, false);
+    return data ? read_be(data, size) : 0;
+}
+
+void guest_write(struct guest_image *image, uint64_t address, size_t size, uint64_t value)
+{
+    uint8_t *data = checked_span(image, address, size, true);
+    if (data)
+        while (size) {
+            data[--size] = (uint8_t)value;
+            value >>= 8;
+        }
+}
+
+static bool check_vsh_blocks(struct guest_image *image)
+{
+    /* Reject ELFs whose compiled startup blocks differ from retail 4.93. */
+    static const struct {
+        uint32_t address, size;
+        uint64_t fingerprint;
+    } blocks[] = {
+        {0x10230, 0x20, UINT64_C(0x0cb8a2425a864f69)},
+        {0x10338, 0x58, UINT64_C(0x9daae4fcb2ccc3bb)},
+        {0x60c5c0, 0x128, UINT64_C(0xb9e6c10a76ffd4fe)},
+        {0x60c474, 0x38, UINT64_C(0x6f7d57b7eda21b52)},
+        {0x60bf9c, 0x94, UINT64_C(0x3da975a1fd189a56)},
+    };
+    for (size_t index = 0; index < sizeof blocks / sizeof blocks[0]; ++index) {
+        const uint8_t *data = guest_span(image, blocks[index].address, blocks[index].size, false);
+        if (!data)
+            return false;
+        uint64_t fingerprint = UINT64_C(14695981039346656037);
+        for (size_t byte = 0; byte < blocks[index].size; ++byte)
+            fingerprint = (fingerprint ^ data[byte]) * UINT64_C(1099511628211);
+        if (fingerprint != blocks[index].fingerprint)
+            return false;
+    }
+    return guest_read(image, 0x6d5ac8, 8) == UINT64_C(0x00010230006f5558);
+}
+
+static bool load_programs(struct guest_image *image, FILE *file, const uint8_t *header, long end)
+{
+    enum { PT_LOAD = 1, PT_TLS = 7, PT_PROCESS_PARAMS = 0x60000001, PHDR_SIZE = 56 };
+    const uint64_t start = read_be(header + 32, 8);
+    const uint64_t count = read_be(header + 56, 2);
+    if (start < 64 || start > (uint64_t)end || count == 0
+        || count > ((uint64_t)end - start) / PHDR_SIZE || read_be(header + 54, 2) != PHDR_SIZE)
+        return false;
+
+    for (uint64_t index = 0; index < count; ++index) {
+        uint8_t program[PHDR_SIZE];
+        if (fseek(file, (long)(start + index * PHDR_SIZE), SEEK_SET)
+            || fread(program, 1, sizeof program, file) != sizeof program)
+            return false;
+        const uint64_t type = read_be(program, 4);
+        const uint64_t flags = read_be(program + 4, 4);
+        const uint64_t offset = read_be(program + 8, 8);
+        const uint64_t address = read_be(program + 16, 8);
+        const uint64_t bytes = read_be(program + 32, 8);
+        const uint64_t size = read_be(program + 40, 8);
+        if (offset > (uint64_t)end || bytes > (uint64_t)end - offset)
+            return false;
+        if (type == PT_LOAD && (size || bytes)) {
+            if (address > UINT32_MAX || bytes > size || size > 0x1000000
+                || !guest_map(image, (uint32_t)address, (uint32_t)size, (flags & 2) != 0))
+                return false;
+            if (fseek(file, (long)offset, SEEK_SET)
+                || fread(image->regions[image->count - 1].data, 1, (size_t)bytes, file) != bytes)
+                return false;
+        } else if (type == PT_TLS) {
+            if (address > UINT32_MAX || bytes > size || size > UINT32_MAX)
+                return false;
+            image->tls_address = (uint32_t)address;
+            image->tls_file_size = (uint32_t)bytes;
+            image->tls_memory_size = (uint32_t)size;
+        } else if (type == PT_PROCESS_PARAMS) {
+            uint8_t params[28];
+            if (bytes < sizeof params || fseek(file, (long)offset, SEEK_SET)
+                || fread(params, 1, sizeof params, file) != sizeof params
+                || read_be(params + 4, 4) != 0x13bcc5f6)
+                return false;
+            image->malloc_page_size = (uint32_t)read_be(params + 24, 4);
+        }
+    }
+    return image->malloc_page_size == 0x10000
+        && image->tls_address == 0x6f0bdc && image->tls_file_size == 8
+        && image->tls_memory_size == 0x18c && check_vsh_blocks(image);
+}
+
+bool guest_load_vsh(struct guest_image *image, const char *path)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return false;
+    uint8_t header[64];
+    const bool measured = !fseek(file, 0, SEEK_END);
+    const long end = measured ? ftell(file) : -1;
+    const bool loaded = end >= (long)sizeof header && !fseek(file, 0, SEEK_SET)
+        && fread(header, 1, sizeof header, file) == sizeof header
+        && !memcmp(header, "\x7f" "ELF\x02\x02\x01", 7)
+        && read_be(header + 16, 2) == 2 && read_be(header + 18, 2) == 21
+        && read_be(header + 24, 8) == 0x6d5ac8
+        && load_programs(image, file, header, end);
+    fclose(file);
+    if (!loaded)
+        guest_release(image);
+    return loaded;
+}
