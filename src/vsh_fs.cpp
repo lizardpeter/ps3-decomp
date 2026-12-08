@@ -1,6 +1,7 @@
 #include "vsh_fs.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <string_view>
@@ -11,17 +12,31 @@ namespace fs = std::filesystem;
 constexpr uint32_t invalid_argument = 0x80010002;
 constexpr uint32_t not_implemented = 0x80010003;
 constexpr uint32_t no_entry = 0x80010006;
-constexpr uint32_t bad_fd = 0x8001002a;
-constexpr uint32_t not_directory = 0x8001002e;
 constexpr uint32_t busy = 0x8001000a;
 constexpr uint32_t bad_address = 0x8001000d;
-constexpr uint32_t path_too_long = 0x80010034;
-constexpr uint32_t not_supported = 0x80010037;
+constexpr uint32_t already_exists = 0x80010014;
+constexpr uint32_t is_directory = 0x80010025;
 constexpr uint32_t access_denied = 0x80010029;
+constexpr uint32_t bad_fd = 0x8001002a;
 constexpr uint32_t io_error = 0x8001002b;
 constexpr uint32_t too_many_files = 0x8001002c;
-constexpr uint32_t first_fd = 3;
+constexpr uint32_t not_directory = 0x8001002e;
+constexpr uint32_t path_too_long = 0x80010034;
+constexpr uint32_t not_supported = 0x80010037;
+
+constexpr uint32_t first_dir_fd = 3;
+constexpr uint32_t first_file_fd = 35;
 constexpr size_t dirent_size = 258;
+constexpr size_t stat_size = 52;
+
+constexpr uint64_t fs_o_accmode = 3;
+constexpr uint64_t fs_o_rdonly = 0;
+constexpr uint64_t fs_o_wronly = 1;
+constexpr uint64_t fs_o_rdwr = 2;
+constexpr uint64_t fs_o_creat = 0x40;
+constexpr uint64_t fs_o_excl = 0x80;
+constexpr uint64_t fs_o_trunc = 0x200;
+constexpr uint64_t fs_o_append = 0x400;
 
 uint32_t read_guest_string(guest_image *memory, uint64_t address, std::string &text)
 {
@@ -44,8 +59,52 @@ uint32_t file_error(const std::error_code &error)
         return not_directory;
     if (error == std::errc::permission_denied)
         return access_denied;
+    if (error == std::errc::file_exists)
+        return already_exists;
+    if (error == std::errc::is_a_directory)
+        return is_directory;
     return io_error;
 }
+
+uint32_t write_stat(guest_image *memory, uint64_t out, const fs::path &host)
+{
+    if (!guest_span(memory, out, stat_size, true))
+        return bad_address;
+    std::error_code error;
+    const auto status = fs::status(host, error);
+    if (error)
+        return file_error(error);
+
+    uint32_t mode = 0777;
+    uint64_t size = 0;
+    if (fs::is_directory(status)) {
+        mode |= 0040000;
+    } else if (fs::is_regular_file(status)) {
+        mode |= 0100000;
+        size = fs::file_size(host, error);
+        if (error)
+            return file_error(error);
+    } else if (fs::is_symlink(status)) {
+        mode |= 0120000;
+    }
+
+    guest_write(memory, out + 0x00, 4, mode);
+    guest_write(memory, out + 0x04, 4, 0);
+    guest_write(memory, out + 0x08, 4, 0);
+    guest_write(memory, out + 0x0c, 8, 0);
+    guest_write(memory, out + 0x14, 8, 0);
+    guest_write(memory, out + 0x1c, 8, 0);
+    guest_write(memory, out + 0x24, 8, size);
+    guest_write(memory, out + 0x2c, 8, 4096);
+    return 0;
+}
+}
+
+VshFs::~VshFs()
+{
+    for (auto &item : files_)
+        if (item.handle)
+            std::fclose(item.handle);
 }
 
 uint32_t VshFs::mount_request(guest_image *memory, const uint64_t args[3])
@@ -58,29 +117,30 @@ uint32_t VshFs::mount_request(guest_image *memory, const uint64_t args[3])
     if (const auto result = read_guest_string(memory, args[2], path))
         return result;
     std::printf("LV2 837 sys_fs_mount %s (%s) on %s\n", device.c_str(), type.c_str(), path.c_str());
-    if (device != "CELL_FS_IOS:BUILTIN_FLASH" || type != "CELL_FS_FAT")
-        return not_implemented;
-    if (path == "/dev_flash2" && !flash2_root_.empty()) {
-        std::puts("  /dev_flash2 is already mounted");
-        return busy;
-    }
-    if (path == "/dev_flash3" && !flash3_root_.empty()) {
-        if (flash3_mounted_)
+    if (device == "CELL_FS_IOS:BUILTIN_FLASH" && type == "CELL_FS_FAT") {
+        if (path == "/dev_flash2" && !flash2_root_.empty()) {
+            std::puts("  /dev_flash2 is already mounted");
             return busy;
-        flash3_mounted_ = true;
-        std::puts("  Mounted /dev_flash3");
+        }
+        if (path == "/dev_flash3" && !flash3_root_.empty()) {
+            if (flash3_mounted_)
+                return busy;
+            flash3_mounted_ = true;
+            std::puts("  Mounted /dev_flash3");
+            return 0;
+        }
+        if (path == "/dev_flash" && !flash_root_.empty()) {
+            std::puts("  /dev_flash is already mounted");
+            return busy;
+        }
+    }
+    if (path == "/dev_hdd0" && !hdd0_root_.empty()) {
+        if (hdd0_mounted_)
+            return busy;
+        hdd0_mounted_ = true;
+        std::puts("  Mounted /dev_hdd0");
         return 0;
     }
-    return not_implemented;
-}
-
-uint32_t VshFs::log_open_file(guest_image *memory, uint64_t address, uint64_t flags)
-{
-    std::string path;
-    if (const auto result = read_guest_string(memory, address, path))
-        return result;
-    std::printf("LV2 801 sys_fs_open %s (flags 0x%08x)\n", path.c_str(),
-                static_cast<unsigned>(flags));
     return not_implemented;
 }
 
@@ -113,7 +173,8 @@ uint32_t VshFs::control(guest_image *memory, uint32_t fd, uint32_t operation, ui
     return 0;
 }
 
-bool VshFs::configure(const char *flash2_root, const char *flash3_root)
+bool VshFs::configure(const char *flash_root, const char *flash2_root, const char *flash3_root,
+                      const char *hdd0_root)
 try {
     const auto resolve = [](const char *root, fs::path &destination) {
         if (!root)
@@ -122,17 +183,322 @@ try {
         destination = fs::canonical(fs::path(std::u8string(root, root + std::strlen(root))), error);
         return !error && fs::is_directory(destination, error);
     };
-    return resolve(flash2_root, flash2_root_) && resolve(flash3_root, flash3_root_);
+    return resolve(flash_root, flash_root_) && resolve(flash2_root, flash2_root_)
+        && resolve(flash3_root, flash3_root_) && resolve(hdd0_root, hdd0_root_);
 } catch (const fs::filesystem_error &) {
     return false;
 }
 
+uint32_t VshFs::resolve_path(const std::string &path, bool allow_missing_leaf,
+                             ResolvedPath &resolved) const
+{
+    if (path.empty() || path[0] != '/')
+        return invalid_argument;
+    if (path.find_first_of("\\:") != std::string::npos)
+        return invalid_argument;
+
+    const auto slash = path.find('/', 1);
+    const std::string_view mount(path.data(), slash == std::string::npos ? path.size() : slash);
+    const fs::path *root = nullptr;
+    bool writable = false;
+    if (mount == "/dev_flash" && !flash_root_.empty()) {
+        root = &flash_root_;
+        writable = false;
+    } else if (mount == "/dev_flash2" && !flash2_root_.empty()) {
+        root = &flash2_root_;
+        writable = true;
+    } else if (mount == "/dev_flash3" && flash3_mounted_) {
+        root = &flash3_root_;
+        writable = true;
+    } else if (mount == "/dev_hdd0" && hdd0_mounted_) {
+        root = &hdd0_root_;
+        writable = true;
+    }
+    if (!root)
+        return not_implemented;
+
+    fs::path host = *root;
+    std::string_view remaining(path);
+    remaining.remove_prefix(mount.size());
+    while (!remaining.empty()) {
+        remaining.remove_prefix(1);
+        const auto separator = remaining.find('/');
+        const auto part = remaining.substr(0, separator);
+        if (part == "..")
+            return access_denied;
+        if (!part.empty() && part != ".")
+            host /= fs::path(std::u8string(part.begin(), part.end()));
+        remaining.remove_prefix(part.size());
+    }
+
+    std::error_code error;
+    if (allow_missing_leaf) {
+        const auto parent = fs::canonical(host.parent_path(), error);
+        if (error)
+            return file_error(error);
+        if (std::mismatch(root->begin(), root->end(), parent.begin(), parent.end()).first != root->end())
+            return access_denied;
+        resolved = {parent / host.filename(), writable};
+        return 0;
+    }
+
+    host = fs::canonical(host, error);
+    if (error)
+        return file_error(error);
+    if (std::mismatch(root->begin(), root->end(), host.begin(), host.end()).first != root->end())
+        return access_denied;
+    resolved = {std::move(host), writable};
+    return 0;
+}
+
 VshFs::Directory *VshFs::directory(uint32_t fd)
 {
-    const auto index = fd - first_fd;
+    const auto index = fd - first_dir_fd;
     if (index >= directories_.size() || directories_[index].entries.empty())
         return nullptr;
     return &directories_[index];
+}
+
+VshFs::OpenFile *VshFs::file(uint32_t fd)
+{
+    const auto index = fd - first_file_fd;
+    if (index >= files_.size() || !files_[index].handle)
+        return nullptr;
+    return &files_[index];
+}
+
+uint32_t VshFs::open_file(guest_image *memory, const uint64_t args[6])
+try {
+    if (!guest_span(memory, args[2], 4, true))
+        return bad_address;
+    std::string path;
+    if (const auto result = read_guest_string(memory, args[0], path))
+        return result;
+    const uint64_t flags = args[1];
+    std::printf("LV2 801 sys_fs_open %s (flags 0x%08x)\n", path.c_str(),
+                static_cast<unsigned>(flags));
+
+    const uint64_t access = flags & fs_o_accmode;
+    const bool write_access = access == fs_o_wronly || access == fs_o_rdwr;
+    const bool create = (flags & fs_o_creat) != 0;
+    const bool exclusive = (flags & fs_o_excl) != 0;
+    const bool truncate = (flags & fs_o_trunc) != 0;
+    const bool append = (flags & fs_o_append) != 0;
+
+    ResolvedPath resolved;
+    if (const auto result = resolve_path(path, create, resolved))
+        return result;
+    if ((write_access || create || truncate || append) && !resolved.writable)
+        return access_denied;
+
+    std::error_code error;
+    const bool exists = fs::exists(resolved.host, error);
+    if (error)
+        return file_error(error);
+    if (exists && fs::is_directory(resolved.host, error))
+        return is_directory;
+    if (create && exclusive && exists)
+        return already_exists;
+    if (!create && !exists)
+        return no_entry;
+
+    const auto slot = std::find_if(files_.begin(), files_.end(),
+                                   [](const OpenFile &item) { return !item.handle; });
+    if (slot == files_.end())
+        return too_many_files;
+
+    const char *mode = "rb";
+    if (access == fs_o_rdonly) {
+        mode = "rb";
+    } else if (access == fs_o_wronly) {
+        if (append)
+            mode = "ab";
+        else if (truncate || !exists)
+            mode = "wb";
+        else
+            mode = "r+b";
+    } else if (access == fs_o_rdwr) {
+        if (append)
+            mode = "a+b";
+        else if (truncate || !exists)
+            mode = "w+b";
+        else
+            mode = "r+b";
+    } else {
+        return invalid_argument;
+    }
+
+    std::FILE *handle = std::fopen(resolved.host.string().c_str(), mode);
+    if (!handle) {
+        if (errno == ENOENT)
+            return no_entry;
+        if (errno == EACCES)
+            return access_denied;
+        return io_error;
+    }
+
+    *slot = {handle, std::move(resolved.host), write_access};
+    const auto fd = first_file_fd + static_cast<uint32_t>(slot - files_.begin());
+    guest_write(memory, args[2], 4, fd);
+    std::printf("  Opened file as fd %u\n", fd);
+    return 0;
+} catch (const fs::filesystem_error &error) {
+    return file_error(error.code());
+}
+
+uint32_t VshFs::read_file(guest_image *memory, uint32_t fd, uint64_t buffer, uint64_t size,
+                          uint64_t out)
+{
+    auto *item = file(fd);
+    if (!item)
+        return bad_fd;
+    if (!guest_span(memory, out, 8, true))
+        return bad_address;
+    if (!size) {
+        guest_write(memory, out, 8, 0);
+        return 0;
+    }
+    auto *dest = guest_span(memory, buffer, static_cast<size_t>(size), true);
+    if (!dest)
+        return bad_address;
+    const size_t read = std::fread(dest, 1, static_cast<size_t>(size), item->handle);
+    if (read < size && std::ferror(item->handle)) {
+        std::clearerr(item->handle);
+        return io_error;
+    }
+    guest_write(memory, out, 8, read);
+    return 0;
+}
+
+uint32_t VshFs::write_file(guest_image *memory, uint32_t fd, uint64_t buffer, uint64_t size,
+                           uint64_t out)
+{
+    auto *item = file(fd);
+    if (!item)
+        return bad_fd;
+    if (!item->writable)
+        return access_denied;
+    if (!guest_span(memory, out, 8, true))
+        return bad_address;
+    if (!size) {
+        guest_write(memory, out, 8, 0);
+        return 0;
+    }
+    const auto *src = guest_span(memory, buffer, static_cast<size_t>(size), false);
+    if (!src)
+        return bad_address;
+    const size_t written = std::fwrite(src, 1, static_cast<size_t>(size), item->handle);
+    if (written < size && std::ferror(item->handle)) {
+        std::clearerr(item->handle);
+        return io_error;
+    }
+    std::fflush(item->handle);
+    guest_write(memory, out, 8, written);
+    return 0;
+}
+
+uint32_t VshFs::close_file(uint32_t fd)
+{
+    auto *item = file(fd);
+    if (!item)
+        return bad_fd;
+    std::fclose(item->handle);
+    *item = {};
+    return 0;
+}
+
+uint32_t VshFs::stat_path(guest_image *memory, uint64_t address, uint64_t out)
+try {
+    std::string path;
+    if (const auto result = read_guest_string(memory, address, path))
+        return result;
+    std::printf("LV2 808 sys_fs_stat %s\n", path.c_str());
+    ResolvedPath resolved;
+    if (const auto result = resolve_path(path, false, resolved))
+        return result;
+    return write_stat(memory, out, resolved.host);
+} catch (const fs::filesystem_error &error) {
+    return file_error(error.code());
+}
+
+uint32_t VshFs::fstat_file(guest_image *memory, uint32_t fd, uint64_t out)
+try {
+    auto *item = file(fd);
+    if (!item)
+        return bad_fd;
+    std::fflush(item->handle);
+    return write_stat(memory, out, item->host_path);
+} catch (const fs::filesystem_error &error) {
+    return file_error(error.code());
+}
+
+uint32_t VshFs::make_directory(guest_image *memory, uint64_t address, uint32_t mode)
+try {
+    (void)mode;
+    std::string path;
+    if (const auto result = read_guest_string(memory, address, path))
+        return result;
+    std::printf("LV2 811 sys_fs_mkdir %s\n", path.c_str());
+    ResolvedPath resolved;
+    if (const auto result = resolve_path(path, true, resolved))
+        return result;
+    if (!resolved.writable)
+        return access_denied;
+    std::error_code error;
+    if (fs::exists(resolved.host, error))
+        return already_exists;
+    if (!fs::create_directory(resolved.host, error))
+        return error ? file_error(error) : already_exists;
+    return 0;
+} catch (const fs::filesystem_error &error) {
+    return file_error(error.code());
+}
+
+uint32_t VshFs::unlink_path(guest_image *memory, uint64_t address)
+try {
+    std::string path;
+    if (const auto result = read_guest_string(memory, address, path))
+        return result;
+    std::printf("LV2 814 sys_fs_unlink %s\n", path.c_str());
+    ResolvedPath resolved;
+    if (const auto result = resolve_path(path, false, resolved))
+        return result;
+    if (!resolved.writable)
+        return access_denied;
+    std::error_code error;
+    if (fs::is_directory(resolved.host, error))
+        return is_directory;
+    if (!fs::remove(resolved.host, error))
+        return error ? file_error(error) : no_entry;
+    return 0;
+} catch (const fs::filesystem_error &error) {
+    return file_error(error.code());
+}
+
+uint32_t VshFs::lseek_file(guest_image *memory, uint32_t fd, int64_t offset, uint32_t whence,
+                           uint64_t out)
+{
+    auto *item = file(fd);
+    if (!item)
+        return bad_fd;
+    if (!guest_span(memory, out, 8, true))
+        return bad_address;
+    int origin = SEEK_SET;
+    if (whence == 0)
+        origin = SEEK_SET;
+    else if (whence == 1)
+        origin = SEEK_CUR;
+    else if (whence == 2)
+        origin = SEEK_END;
+    else
+        return invalid_argument;
+    if (std::fseek(item->handle, static_cast<long>(offset), origin) != 0)
+        return invalid_argument;
+    const long pos = std::ftell(item->handle);
+    if (pos < 0)
+        return io_error;
+    guest_write(memory, out, 8, static_cast<uint64_t>(pos));
+    return 0;
 }
 
 uint32_t VshFs::open_directory(guest_image *memory, uint64_t address, uint64_t out)
@@ -145,39 +511,12 @@ try {
         return result;
     std::printf("LV2 805 sys_fs_opendir %s\n", path.c_str());
 
-    const auto slash = path.find('/', 1);
-    const std::string_view mount(path.data(), slash == std::string::npos ? path.size() : slash);
-    const fs::path *root = nullptr;
-    if (mount == "/dev_flash2" && !flash2_root_.empty())
-        root = &flash2_root_;
-    else if (mount == "/dev_flash3" && flash3_mounted_)
-        root = &flash3_root_;
-    if (!root)
-        return not_implemented;
-    if (path.find_first_of("\\:") != std::string::npos)
-        return invalid_argument;
-
-    fs::path host = *root;
-    std::string_view remaining(path);
-    remaining.remove_prefix(mount.size());
-    while (!remaining.empty()) {
-        remaining.remove_prefix(1); // leading PS3 path separator
-        const auto separator = remaining.find('/');
-        const auto part = remaining.substr(0, separator);
-        if (part == "..")
-            return access_denied;
-        if (!part.empty() && part != ".")
-            host /= fs::path(std::u8string(part.begin(), part.end()));
-        remaining.remove_prefix(part.size());
-    }
+    ResolvedPath resolved;
+    if (const auto result = resolve_path(path, false, resolved))
+        return result;
 
     std::error_code error;
-    host = fs::canonical(host, error);
-    if (error)
-        return file_error(error);
-    if (std::mismatch(root->begin(), root->end(), host.begin(), host.end()).first != root->end())
-        return access_denied;
-    if (!fs::is_directory(host, error))
+    if (!fs::is_directory(resolved.host, error))
         return error ? file_error(error) : not_directory;
     const auto slot = std::find_if(directories_.begin(), directories_.end(),
                                    [](const Directory &item) { return item.entries.empty(); });
@@ -185,7 +524,7 @@ try {
         return too_many_files;
 
     Directory result{{{".", 1}, {"..", 1}}};
-    for (fs::directory_iterator it(host, error), end; !error && it != end; it.increment(error)) {
+    for (fs::directory_iterator it(resolved.host, error), end; !error && it != end; it.increment(error)) {
         const auto name = it->path().filename().u8string();
         const auto status = it->symlink_status(error);
         if (error)
@@ -206,7 +545,7 @@ try {
     std::sort(result.entries.begin() + 2, result.entries.end(),
               [](const Entry &a, const Entry &b) { return a.name < b.name; });
     *slot = std::move(result);
-    const auto fd = first_fd + static_cast<uint32_t>(slot - directories_.begin());
+    const auto fd = first_dir_fd + static_cast<uint32_t>(slot - directories_.begin());
     guest_write(memory, out, 4, fd);
     std::printf("  Opened directory as fd %u\n", fd);
     return 0;

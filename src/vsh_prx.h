@@ -3,17 +3,20 @@
 
 #include "lv2_boot.h"
 
+#include <cstddef>
 #include <map>
 #include <string>
 #include <tuple>
 #include <vector>
 
-struct BootUtilityImage {
+struct PrxModuleImage {
     struct Segment {
         uint32_t address;
         uint32_t size;
     };
 
+    const char *name;
+    const char *guest_path;
     const uint8_t *bytes;
     uint32_t base;
     Segment segments[2];
@@ -25,13 +28,23 @@ struct BootUtilityImage {
     uint32_t stop_descriptor;
 };
 
-const BootUtilityImage *vsh_aot_boot_utility();
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+const PrxModuleImage *vsh_aot_prx_modules(size_t *count);
+
+#ifdef __cplusplus
+}
+#endif
 
 class VshPrxRegistry {
 public:
-    uint32_t load_boot_utility(guest_image *memory, lv2_boot *lv2, const uint64_t args[4]);
-    uint32_t boot_utility_lifecycle(guest_image *memory, uint64_t id, uint64_t options, bool start);
-    uint32_t unload_boot_utility(guest_image *memory, uint64_t id, uint64_t flags);
+    uint32_t load_module(guest_image *memory, lv2_boot *lv2, uint64_t path_address,
+                         uint32_t container_id, uint64_t flags, uint64_t options,
+                         bool use_container);
+    uint32_t module_lifecycle(guest_image *memory, uint64_t id, uint64_t options, bool start);
+    uint32_t unload_module(guest_image *memory, uint64_t id, uint64_t flags);
     uint32_t register_module(guest_image *memory, uint64_t name, uint64_t options);
     uint32_t register_library(guest_image *memory, uint64_t address);
 
@@ -43,23 +56,31 @@ private:
         Symbol symbol;
         uint32_t slot;
         uint32_t original;
+        bool weak{};
     };
 
     using Exports = std::map<Symbol, uint32_t>;
 
+    enum class ModuleState { absent, loaded, starting, started, stopping, stopped };
+
+    struct LoadedModule {
+        const PrxModuleImage *image{};
+        uint32_t id{};
+        ModuleState state{ModuleState::absent};
+        lv2_memory_container *container{};
+        uint32_t allocation{};
+        Exports exports;
+        std::vector<Import> bindings;
+    };
+
     static uint32_t read_table(guest_image *memory, uint64_t address, uint32_t size,
                                Exports &exports, std::vector<Import> *imports);
     uint32_t publish(guest_image *memory, Exports exports, std::vector<Import> imports,
-                     bool utility = false);
-    void unpublish_boot_utility(guest_image *memory);
+                     LoadedModule *owner = nullptr);
+    void unpublish(guest_image *memory, LoadedModule &module);
+    LoadedModule *find_module(uint64_t id);
 
-    enum class BootUtilityState { absent, loaded, starting, started, stopping, stopped };
-    BootUtilityState utility_state_{};
-
-    lv2_memory_container *utility_container_{};
-    uint32_t utility_allocation_{};
-    Exports utility_exports_;
-    std::vector<Import> utility_bindings_;
+    std::vector<LoadedModule> modules_;
     Exports exports_;
     std::vector<Import> pending_;
 };

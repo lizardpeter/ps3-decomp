@@ -14,9 +14,13 @@ def main():
     parser.add_argument("elf", type=Path)
     parser.add_argument("--sdk", required=True, type=Path)
     parser.add_argument("--boot-utility-elf", type=Path, help="include the verified libfs_utility2 module")
+    parser.add_argument("--prx-elf", type=Path, action="append", default=[],
+                        help="include an additional verified retail 4.93 PRX module")
     parser.add_argument("--output", type=Path, default=ROOT / "work" / "vsh-aot")
     parser.add_argument("--zig", help="path to Zig for native or cross builds")
     parser.add_argument("--target", choices=("x86_64-windows-gnu",), help="cross target for Zig")
+    parser.add_argument("--opt", default="O2", choices=("O0", "O1", "O2"),
+                        help="optimization level for lifted PPU code")
     parser.add_argument("--expand", action="append", default=[], help="additional guest entry to lift")
     args = parser.parse_args()
     if args.target and not args.zig:
@@ -30,6 +34,7 @@ def main():
         sys.executable, str(ROOT / "tools" / "vsh_lift.py"), str(args.elf),
         "--sdk", str(sdk), "--output", str(output),
         *(["--boot-utility-elf", str(args.boot_utility_elf)] if args.boot_utility_elf else []),
+        *(argument for path in args.prx_elf for argument in ("--prx-elf", str(path))),
         *(argument for address in args.expand for argument in ("--expand", address)),
     ], check=True)
 
@@ -49,14 +54,31 @@ def main():
         objects.append(str(obj))
 
     windows = os.name == "nt" or args.target == "x86_64-windows-gnu"
+    cxx_common = [
+        *cxx, *target, *([] if windows else ["-pthread"]),
+        "-std=gnu++20", "-DPPU_NO_INLINE_LOADS", "-DPPU_NO_INLINE_STORES",
+        "-I", str(ROOT / "src"), "-I", str(output), "-I", str(sdk / "runtime" / "ppu"),
+    ]
+    recomp_src = output / "ppu_recomp.cpp"
+    recomp_hdr = output / "ppu_recomp.h"
+    recomp_obj = objdir / "ppu_recomp.o"
+    if (not recomp_obj.exists()
+            or recomp_obj.stat().st_mtime < recomp_src.stat().st_mtime
+            or recomp_obj.stat().st_mtime < recomp_hdr.stat().st_mtime):
+        subprocess.run([*cxx_common, f"-{args.opt}", "-Wno-parentheses-equality",
+                        "-c", str(recomp_src), "-o", str(recomp_obj)], check=True)
+
+    prx_src = output / "prx_images.cpp"
+    prx_obj = objdir / "prx_images.o"
+    if not prx_obj.exists() or prx_obj.stat().st_mtime < prx_src.stat().st_mtime:
+        subprocess.run([*cxx_common, "-O0", "-c", str(prx_src), "-o", str(prx_obj)], check=True)
+
     executable = output / ("ps3-vsh-boot.exe" if windows else "ps3-vsh-boot")
     subprocess.run([
-        *cxx, *target, *([] if windows else ["-pthread"]),
-        "-std=gnu++20", "-O2", "-DPPU_NO_INLINE_LOADS", "-DPPU_NO_INLINE_STORES",
-        "-I", str(ROOT / "src"), "-I", str(output), "-I", str(sdk / "runtime" / "ppu"),
+        *cxx_common, "-O2",
         str(ROOT / "src" / "vsh_aot.cpp"), str(ROOT / "src" / "vsh_prx.cpp"),
         str(ROOT / "src" / "vsh_fs.cpp"),
-        str(output / "ppu_recomp.cpp"), *objects,
+        str(recomp_obj), str(prx_obj), *objects,
         "-o", str(executable),
     ], check=True)
     print(executable)

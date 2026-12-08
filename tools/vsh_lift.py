@@ -73,68 +73,125 @@ RANGES = (
 )
 
 
+KNOWN_PRX = {
+    "libfs_utility2.elf": ("libfs_utility2", "/dev_flash/sys/internal/libfs_utility2.sprx",
+                           BOOT_UTILITY[1], BOOT_UTILITY_SHA256, 15000),
+    "sys_audio.elf": ("sys_audio", "/dev_flash/sys/internal/sys_audio.sprx",
+                      0x08900000, "5ba5d0a05c98b5a000933705d2edd8c3b3dc5fec38a88c1fe11f907986a1e653",
+                      45000),
+    "vshmain_ext.elf": ("vshmain_ext", "/dev_flash/vsh/module/vshmain_ext.sprx",
+                        0x08600000, None, 10000),
+    "vshmain_util.elf": ("vshmain_util", "/dev_flash/vsh/module/vshmain_util.sprx",
+                         0x08700000, None, 10000),
+    "xmb_plugin.elf": ("xmb_plugin", "/dev_flash/vsh/module/xmb_plugin.sprx",
+                       0x08400000, None, 12000),
+    "explore_plugin.elf": ("explore_plugin", "/dev_flash/vsh/module/explore_plugin.sprx",
+                           0x08000000, None, 15000),
+}
+
+
 class LiftImage:
-    def __init__(self, vsh, module, base, data):
+    def __init__(self, vsh):
         self.vsh = vsh
-        self.base = base
-        self.data = data
+        self.modules = []
+        self.executable_sections = list(vsh.executable_sections)
+
+    def add_module(self, module, base, data):
         start, size = module.text_extent()
-        self.executable_sections = [*vsh.executable_sections, (base + start, base + start + size)]
+        self.modules.append((base, data))
+        self.executable_sections.append((base + start, base + start + size))
 
     def read(self, address, size):
-        offset = address - self.base
-        if 0 <= offset and offset + size <= len(self.data):
-            return self.data[offset:offset + size]
+        for base, data in self.modules:
+            offset = address - base
+            if 0 <= offset and offset + size <= len(data):
+                return data[offset:offset + size]
         return self.vsh.read(address, size)
 
     def u32s(self, address, count):
         return struct.unpack(f">{count}I", self.read(address, count * 4))
 
 
-def boot_utility_source(module, base, data, layout):
-    exports, export_size, imports, import_size, lifecycle = layout
-    rows = [
-        "    " + ", ".join(f"0x{byte:02x}" for byte in data[i:i + 16]) + ","
-        for i in range(0, len(data), 16)
-    ]
-    segments = ", ".join(f"{{0x{base + address:08x}u, {size}u}}"
-                         for _, address, _, size in module.loads)
-    return (
-        "\nconst BootUtilityImage *vsh_aot_boot_utility() {\n"
-        "    static constexpr uint8_t bytes[] = {\n"
-        + "\n".join(rows) + "\n    };\n"
-        f"    static constexpr BootUtilityImage image{{bytes, 0x{base:08x}u, {{{segments}}},\n"
-        f"        0x{exports:08x}u, {export_size}u, 0x{imports:08x}u, {import_size}u, "
-        f"{lifecycle['start']['descriptor']}u, {lifecycle['stop']['descriptor']}u}};\n"
-        "    return &image;\n}\n"
-    )
+def prx_images_source(prepared):
+    lines = ['#include "vsh_prx.h"', ""]
+    entries = []
+    for index, (name, guest_path, module, base, data, layout) in enumerate(prepared):
+        exports, export_size, imports, import_size, lifecycle = layout
+        lines.append(f"static constexpr uint8_t prx_bytes_{index}[] = {{")
+        for offset in range(0, len(data), 16):
+            lines.append("    " + ", ".join(f"0x{b:02x}" for b in data[offset:offset + 16]) + ",")
+        lines.append("};")
+        segments = ", ".join(f"{{0x{base + address:08x}u, {size}u}}"
+                             for _, address, _, size in module.loads)
+        entries.append(
+            f'    {{"{name}", "{guest_path}", prx_bytes_{index}, 0x{base:08x}u, {{{segments}}}, '
+            f'0x{exports:08x}u, {export_size}u, 0x{imports:08x}u, {import_size}u, '
+            f"{lifecycle['start']['descriptor']}u, {lifecycle['stop']['descriptor']}u}},"
+        )
+    lines.append("")
+    lines.append('extern "C" const PrxModuleImage *vsh_aot_prx_modules(size_t *count) {')
+    if entries:
+        lines.append("    static constexpr PrxModuleImage modules[] = {")
+        lines.extend(entries)
+        lines.append("    };")
+        lines.append("    if (count) *count = sizeof(modules) / sizeof(modules[0]);")
+        lines.append("    return modules;")
+    else:
+        lines.append("    if (count) *count = 0;")
+        lines.append("    return nullptr;")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
 
 
-def prepare_boot_utility(vsh, path, prx_type):
+def prepare_prx_module(image, vsh, path, prx_type, providers):
+    info = KNOWN_PRX.get(path.name)
+    if not info:
+        raise ValueError(f"unsupported PRX module {path.name}")
+    name, guest_path, base, expected_sha256, budget = info
     module = prx_type(path)
-    if hashlib.sha256(module.data).hexdigest() != BOOT_UTILITY_SHA256:
-        raise ValueError("libfs_utility2 ELF differs from the retail 4.93 boot utility")
-    _, base = BOOT_UTILITY
+    if expected_sha256 and hashlib.sha256(module.data).hexdigest() != expected_sha256:
+        raise ValueError(f"{name} ELF differs from the retail 4.93 module")
     if len(module.loads) != 2:
-        raise ValueError("expected text and data segments in libfs_utility2")
+        raise ValueError(f"expected text and data segments in {name}")
     data, _ = ds_relocations(module, base)
     layout = boot_utility_layout(module, data, base)
     _, _, module_exports, module_imports = module.parse_modinfo(data, base)
-    image = LiftImage(vsh, module, base, data)
+    image.add_module(module, base, data)
     entries = {
-        image.u32s(int(descriptor, 16), 1)[0]
-        for library in module_exports.values()
-        for descriptor in library.values()
+        int(layout[4]["start"]["entry"], 16),
+        int(layout[4]["stop"]["entry"], 16),
     }
-    imports = {(library, int(nid, 16)) for library, nids in module_imports.items() for nid in nids}
-    providers = {
-        (library["library"], int(entry["nid"], 16)): int(entry["target"], 16)
-        for library in libraries(vsh, EXPORTS)
-        for entry in library["entries"]
-        if entry["kind"] == "function"
-    }
-    entries.update(vsh.u32s(providers[key], 1)[0] for key in imports)
-    return image, entries, boot_utility_source(module, base, data, layout)
+    if name == "libfs_utility2":
+        entries.update(
+            image.u32s(int(descriptor, 16), 1)[0]
+            for library in module_exports.values()
+            for descriptor in library.values()
+        )
+    if name == "sys_audio":
+        toc = base + struct.unpack_from(">I", module.data, module.modinfo_off + 0x20)[0]
+        end, = struct.unpack_from(">I", data, toc - 0x7fe0 - base)
+        for index in range(1, 257):
+            descriptor, = struct.unpack_from(">I", data, end - index * 4 - base)
+            if descriptor == 0xffffffff:
+                break
+            code, _ = struct.unpack_from(">II", data, descriptor - base)
+            entries.add(code)
+        entries.update((
+            0x089009d4, 0x089009e0, 0x089009f4, 0x08900a08, 0x08900a64,
+            0x08900ac8, 0x08900b18, 0x08900c14, 0x08900c1c, 0x08900d64,
+            0x0890117c, 0x089011f4, 0x089012a8, 0x089014a0, 0x0890155c,
+            0x0890165c, 0x089017e0, 0x08901884, 0x0890193c, 0x08901e58,
+            0x08901ea0, 0x08901f30, 0x08901f84, 0x08903950, 0x08904dec,
+            0x08905ce8, 0x08905cec, 0x08905d14, 0x08905d44, 0x08905d84,
+            0x08918dac, 0x0891e6d0, 0x089244ac, 0x089298c0, 0x08929920,
+            0x0892d580, 0x0893ca70, 0x08952b04, 0x089561c0,
+        ))
+    for library, nids in module_imports.items():
+        for nid in nids:
+            provider = providers.get((library, int(nid, 16)))
+            if provider is not None:
+                entries.add(vsh.u32s(provider, 1)[0])
+    return (name, guest_path, module, base, data, layout), entries, budget
 
 
 def branch_successors(address, word):
@@ -154,21 +211,28 @@ def branch_successors(address, word):
     return None, True, False
 
 
-def discover_blocks(image, fixed_ranges, seeds, instruction_limit):
+def discover_blocks(image, fixed_ranges, seeds, instruction_limit, walk_fixed=False):
     fixed = {address for start, end in fixed_ranges for address in range(start, end, 4)}
     leaders = set(seeds)
     pending = deque(seeds)
     discovered = {}
+    visited_fixed = set()
     while pending and len(discovered) < instruction_limit:
         address = pending.popleft()
-        if address in fixed or address in discovered:
+        if address in discovered or address in visited_fixed:
+            continue
+        in_fixed = address in fixed
+        if in_fixed and not walk_fixed:
             continue
         if address % 4 or not any(start <= address and address + 4 <= end
                                   for start, end in image.executable_sections):
             continue
         word, = image.u32s(address, 1)
         target, follow, terminal = branch_successors(address, word)
-        discovered[address] = terminal
+        if in_fixed:
+            visited_fixed.add(address)
+        else:
+            discovered[address] = terminal
         if follow:
             pending.append(address + 4)
             if terminal:
@@ -213,6 +277,8 @@ def main():
     parser.add_argument("elf", type=Path)
     parser.add_argument("--sdk", required=True, type=Path)
     parser.add_argument("--boot-utility-elf", type=Path)
+    parser.add_argument("--prx-elf", type=Path, action="append", default=[],
+                        help="include an additional verified retail 4.93 PRX ELF")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--expand", type=lambda value: int(value, 0), action="append", default=[],
                         help="include direct control flow of an additional guest entry")
@@ -231,8 +297,15 @@ def main():
             return f"ctx->cia = 0x{insn.addr:08x}u; {code}"
 
     with args.elf.open("rb") as source:
-        image = Image(source, VSH_SHA256)
-    constructors = constructor_targets(image)
+        vsh = Image(source, VSH_SHA256)
+    prx_paths = []
+    if args.boot_utility_elf:
+        prx_paths.append(args.boot_utility_elf)
+    for path in args.prx_elf:
+        if path not in prx_paths:
+            prx_paths.append(path)
+
+    constructors = constructor_targets(vsh)
     # The trace reached these helper entries through a call or an indirect branch.
     startup_entries = {
         0x09A548, 0x09B870, 0x0D3688, 0x2E2A50, 0x304118,
@@ -241,30 +314,119 @@ def main():
     }
     # Follow worker startup separately so its graph cannot consume the constructor budget.
     worker_entries = {0x0C51E4, 0x352970, 0x352E2C, 0x42C864, *args.expand}
-    if args.boot_utility_elf:
-        worker_entries.update((0x3688B4, 0x624740, 0x625C88, 0x625CDC))
+    if prx_paths:
+        worker_entries.update((
+            0x3688B4, 0x60DA80, 0x618A74, 0x618AA4, 0x618C5C, 0x618DC8, 0x618DF8,
+            0x618E28, 0x618F08, 0x618FD4, 0x619028, 0x619050, 0x61A500, 0x624740,
+            0x625C88, 0x625CDC,
+        ))
     seeds = [*sorted(startup_entries), *constructors[:24]]
-    blocks = discover_blocks(image, RANGES, seeds, 14000)
+    blocks = discover_blocks(vsh, RANGES, seeds, 14000)
     for start in range(24, len(constructors), 40):
-        blocks.extend(discover_blocks(image, (*RANGES, *blocks), constructors[start:start + 40], 8000))
-    blocks.extend(discover_blocks(image, (*RANGES, *blocks), sorted(worker_entries), 12000))
+        blocks.extend(discover_blocks(vsh, (*RANGES, *blocks), constructors[start:start + 40], 8000))
+    blocks.extend(discover_blocks(vsh, (*RANGES, *blocks), sorted(worker_entries), 12000))
     ranges = sorted([*RANGES, *blocks])
     # A discovery budget can leave a block ending mid-function. Continue those
     # real fallthroughs without displacing any code recovered in earlier passes.
     continuations = [
         end for index, (_, end) in enumerate(ranges)
         if (index + 1 == len(ranges) or end != ranges[index + 1][0])
-        and branch_successors(end - 4, image.u32s(end - 4, 1)[0])[1]
+        and branch_successors(end - 4, vsh.u32s(end - 4, 1)[0])[1]
     ]
-    blocks.extend(discover_blocks(image, ranges, continuations, 12000))
+    blocks.extend(discover_blocks(vsh, ranges, continuations, 12000))
     ranges = sorted([*RANGES, *blocks])
-    utility_source = "\nconst BootUtilityImage *vsh_aot_boot_utility() { return nullptr; }\n"
     vsh_ranges = ranges
-    utility_entries = set()
-    if args.boot_utility_elf:
+    image = LiftImage(vsh)
+    prepared_prx = []
+    prx_entries = set()
+    post_audio_entries = set()
+    if prx_paths:
         from lift_prx import Prx
-        image, utility_entries, utility_source = prepare_boot_utility(image, args.boot_utility_elf, Prx)
-        ranges = sorted([*vsh_ranges, *discover_blocks(image, vsh_ranges, sorted(utility_entries), 15000)])
+        providers = {
+            (library["library"], int(entry["nid"], 16)): int(entry["target"], 16)
+            for library in libraries(vsh, EXPORTS)
+            for entry in library["entries"]
+            if entry["kind"] == "function"
+        }
+        for path in prx_paths:
+            meta, entries, budget = prepare_prx_module(image, vsh, path, Prx, providers)
+            prepared_prx.append(meta)
+            prx_entries.update(entries)
+            prx_blocks = discover_blocks(image, ranges, sorted(entries), budget)
+            ranges = sorted([*ranges, *prx_blocks])
+        prx_continuations = [
+            end for index, (_, end) in enumerate(ranges)
+            if (index + 1 == len(ranges) or end != ranges[index + 1][0])
+            and branch_successors(end - 4, image.u32s(end - 4, 1)[0])[1]
+        ]
+        ranges = sorted([*ranges, *discover_blocks(image, ranges, prx_continuations, 20000)])
+        post_audio_entries = {
+            0x5427EC, 0x52A988, 0x0CA630, 0x0CA654, 0x5433EC, 0x5253A0, 0x5252F8,
+            0x511D90, 0x512010, 0x512498, 0x5124C4, 0x512560, 0x524940,
+            0x5249A4, 0x5249F0, 0x524A14, 0x524A44, 0x524A70, 0x524AA0, 0x524D48,
+            0x524E98, 0x524EA8, 0x524EB8, 0x524EE8, 0x524F18, 0x524F64, 0x524FA8,
+            0x524FEC, 0x52501C, 0x525048, 0x525074, 0x5251D4,
+            0x528058, 0x528C30, 0x528C5C,
+        }
+        post_audio = discover_blocks(vsh, ranges, sorted(post_audio_entries), 35000)
+        ranges = sorted([*ranges, *post_audio])
+        post_continuations = [
+            end for index, (_, end) in enumerate(ranges)
+            if (index + 1 == len(ranges) or end != ranges[index + 1][0])
+            and branch_successors(end - 4, image.u32s(end - 4, 1)[0])[1]
+        ]
+        ranges = sorted([*ranges, *discover_blocks(image, ranges, post_continuations, 30000)])
+        late_boot_entries = {
+            0x4B3EB4, 0x541904, 0x541914, 0x541A44, 0x541AE4, 0x541B44, 0x541BA4,
+            0x541C3C, 0x541CD4, 0x541DE0, 0x541E8C, 0x541F1C, 0x541FC4, 0x542070,
+            0x542164, 0x542298, 0x5422E4, 0x542320, 0x5423DC, 0x5424F8, 0x5425BC,
+            0x5426E8, 0x542858,
+            0x0AB3E0, 0x0AB4A0, 0x0AB4DC, 0x0AB6F8, 0x0AB778, 0x0AB7D0, 0x0AB808,
+            0x0ABA58, 0x0ABBE4, 0x0ABC58, 0x0AA244,
+            0x5445DC, 0x54467C, 0x544730, 0x5447DC, 0x5448A4, 0x544964, 0x5449B8, 0x544A24,
+            0x4B265C, 0x4B2860, 0x4B293C, 0x4B29A0, 0x4B29A4, 0x4B29A8, 0x4B29AC,
+            0x4B29B0, 0x4B29D0, 0x4B29F4, 0x4B2A0C, 0x4B2A10, 0x4B2A1C, 0x4B2CE0,
+            0x4B2E68, 0x4B356C, 0x4B35BC, 0x4B35CC, 0x4B39C4,
+            0x541224, 0x541458, 0x5414EC, 0x541544, 0x54159C, 0x541630, 0x541798, 0x5417A8,
+            0x5428EC, 0x542B54, 0x542C58, 0x542F04, 0x542FB0,
+            0x51D20C, 0x51D484, 0x51D718, 0x51D9FC, 0x51DDAC, 0x51E178, 0x51E450,
+            0x51E784, 0x51ED3C, 0x51EFCC,
+            0x6259DC, 0x6259E8, 0x625A08, 0x625A28, 0x625A3C, 0x625A50, 0x625A70,
+            0x625A84, 0x625A98, 0x625AAC, 0x625AB8, 0x625AC4, 0x625AD0, 0x625ADC,
+            0x625AE8, 0x625AF4, 0x625B00, 0x625B0C, 0x625B18, 0x625B24, 0x625B30,
+            0x625B3C, 0x625B48, 0x625B54, 0x625B60, 0x625B6C, 0x625B7C, 0x625BB4,
+            0x625BE4, 0x625C14, 0x625C20, 0x625C54, 0x625D74, 0x625D80, 0x625D8C,
+            0x625DC8, 0x625EEC, 0x625F00, 0x625F14, 0x625F70, 0x625FCC, 0x626010,
+            0x51A638, 0x51A6CC, 0x51A6F4, 0x51A71C, 0x51A730, 0x51A754, 0x51A798,
+            0x51A7DC, 0x51A820, 0x51A864, 0x51A8A8, 0x51A8D8, 0x51A910, 0x51A980,
+            0x51A9A4, 0x51AA10, 0x51AC28, 0x51ACA4, 0x51AFEC, 0x51B408, 0x51B5B8,
+            0x51B84C, 0x51BB7C, 0x51BC5C, 0x51BD3C, 0x51C0E4, 0x51C1E4, 0x51C5B4,
+            0x51C6D4, 0x51C7F4, 0x51C81C, 0x51CB04, 0x51CD94,
+            0x545970, 0x545A64, 0x545AC0, 0x545B30, 0x545BD8, 0x545C44, 0x545D04,
+            0x545DA0, 0x545DAC, 0x545DB4, 0x546250, 0x546308, 0x546314, 0x546658,
+            0x546708, 0x5468C8, 0x546908, 0x5469A8, 0x5469B0, 0x5469B8, 0x5469C0,
+            0x546A08, 0x546ACC, 0x546AD4, 0x546ADC, 0x546AE4, 0x546AEC, 0x546AF4,
+            0x546B74, 0x546BF8, 0x546C4C, 0x546CEC, 0x546D2C, 0x548968, 0x548978,
+            0x548998, 0x5489B8, 0x548D28, 0x548EF8, 0x548F6C, 0x0A2F30,
+        }
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(late_boot_entries), 60000, walk_fixed=True)])
+        covered = {a for s, e in ranges for a in range(s, e, 4)}
+        unresolved_vsh = sorted({
+            target for s, e in ranges if s < 0x08000000
+            for a in range(s, e, 4)
+            for target in (branch_successors(a, vsh.u32s(a, 1)[0])[0],)
+            if target is not None and target not in covered
+        })
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, unresolved_vsh, 40000, walk_fixed=True)])
+        covered = {a for s, e in ranges for a in range(s, e, 4)}
+        xreg_cont = sorted({
+            e for s, e in ranges if 0x500000 <= s < 0x560000
+            and e not in covered
+            and branch_successors(e - 4, vsh.u32s(e - 4, 1)[0])[1]
+        })
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, xreg_cont, 30000, walk_fixed=True)])
+    else:
+        late_boot_entries = set()
     lifter = CheckedLifter()
     lifter.function_entries = {start for start, _ in ranges}
     instructions = [
@@ -287,7 +449,7 @@ def main():
         continuations = {
             function.fallthrough_to for function in lifter.functions if function.fallthrough_to
         }
-        refs = (lifter.call_targets | lifter.branch_targets | continuations | startup_entries | worker_entries | utility_entries) - emitted
+        refs = (lifter.call_targets | lifter.branch_targets | continuations | startup_entries | worker_entries | prx_entries | post_audio_entries | late_boot_entries) - emitted
         entries = [
             (target, end) for target in sorted(refs)
             for start, end in ranges if start < target < end
@@ -300,6 +462,20 @@ def main():
     emitted = {function.start_addr for function in lifter.functions}
     missing = sorted((lifter.call_targets | lifter.branch_targets) - emitted)
     header = lifter.emit_header()
+    header = re.sub(
+        r"#define VM_RAW_LD\(T, ea\)[^\n]*",
+        'extern void vm_raw_read_bytes(uint64_t, void*, size_t);\n'
+        'extern void vm_raw_write_bytes(uint64_t, const void*, size_t);\n'
+        '#define VM_RAW_LD(T, ea) ({ T _v; vm_raw_read_bytes((ea), &_v, sizeof(T)); _v; })',
+        header,
+        count=1,
+    )
+    header = re.sub(
+        r"#define VM_RAW_ST\(T, ea, val\)[^\n]*",
+        '#define VM_RAW_ST(T, ea, val) do { T _v = (val); vm_raw_write_bytes((ea), &_v, sizeof(T)); } while (0)',
+        header,
+        count=1,
+    )
     code = lifter.emit_source()
     code = code.replace(
         '#include "ppu_recomp.h"',
@@ -331,10 +507,10 @@ def main():
         "            return false;\n"
         "    return true;\n}\n"
     )
-    code += utility_source
     args.output.mkdir(parents=True, exist_ok=True)
     lifter.write_if_changed(str(args.output / "ppu_recomp.h"), header)
     lifter.write_if_changed(str(args.output / "ppu_recomp.cpp"), code)
+    lifter.write_if_changed(str(args.output / "prx_images.cpp"), prx_images_source(prepared_prx))
     print(f"Read {len(constructors)} constructor descriptors and recovered {len(blocks)} basic blocks.")
     print(f"Lifted {len(emitted)} VSH functions, with {len(missing)} unresolved branch targets tracked.")
 

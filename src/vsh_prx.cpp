@@ -10,7 +10,7 @@ constexpr uint32_t invalid_argument = 0x80010002;
 constexpr uint32_t not_implemented = 0x80010003;
 constexpr uint32_t no_memory = 0x80010004;
 constexpr uint32_t unknown_id = 0x80010005;
-constexpr uint32_t boot_utility_id = 0x23000000;
+constexpr uint32_t first_module_id = 0x23000000;
 constexpr uint32_t prx_already_loaded = 0x80011910;
 constexpr uint32_t prx_unknown_module = 0x8001112e;
 constexpr uint32_t prx_cannot_stop = 0x80011136;
@@ -19,6 +19,7 @@ constexpr uint32_t bad_address = 0x8001000d;
 constexpr uint32_t export_size = 0x1c;
 constexpr uint32_t import_size = 0x2c;
 constexpr uint32_t library_export = 1;
+constexpr uint32_t import_weak = 0x0008;
 constexpr uint32_t import_function_references = 0x2000;
 
 bool read_name(guest_image *memory, uint64_t address, std::string &name, size_t limit = 128)
@@ -71,12 +72,14 @@ uint32_t VshPrxRegistry::read_table(guest_image *memory, uint64_t address, uint3
                       || !guest_span(memory, addresses, count * 4, imports != nullptr)))
             return bad_address;
 
+        const bool weak = (attributes & import_weak) != 0;
         for (uint32_t index = 0; index < count; ++index) {
             const auto nid = static_cast<uint32_t>(guest_read(memory, nids + 4 * index, 4));
             const auto slot = static_cast<uint32_t>(addresses + 4 * index);
             Symbol symbol{name, nid, index < functions ? SymbolKind::function : SymbolKind::data};
             if (imports) {
-                imports->push_back({std::move(symbol), slot, static_cast<uint32_t>(guest_read(memory, slot, 4))});
+                imports->push_back({std::move(symbol), slot,
+                                    static_cast<uint32_t>(guest_read(memory, slot, 4)), weak});
                 continue;
             }
             const auto value = static_cast<uint32_t>(guest_read(memory, slot, 4));
@@ -92,15 +95,15 @@ uint32_t VshPrxRegistry::read_table(guest_image *memory, uint64_t address, uint3
 }
 
 uint32_t VshPrxRegistry::publish(guest_image *memory, Exports exports, std::vector<Import> imports,
-                                 bool utility)
+                                 LoadedModule *owner)
 {
     for (const auto &[symbol, value] : exports) {
         const auto found = exports_.find(symbol);
-        if (found != exports_.end() && (utility || found->second != value))
+        if (found != exports_.end() && (owner || found->second != value))
             return invalid_argument;
     }
-    if (utility)
-        utility_exports_ = exports;
+    if (owner)
+        owner->exports = exports;
     exports_.merge(exports);
     for (auto &request : pending_)
         imports.push_back(std::move(request));
@@ -112,45 +115,78 @@ uint32_t VshPrxRegistry::publish(guest_image *memory, Exports exports, std::vect
             pending_.push_back(std::move(request));
         } else {
             guest_write(memory, request.slot, 4, found->second);
-            if (utility_exports_.contains(request.symbol))
-                utility_bindings_.push_back(std::move(request));
+            if (owner && owner->exports.contains(request.symbol))
+                owner->bindings.push_back(std::move(request));
         }
     }
     return 0;
 }
 
-void VshPrxRegistry::unpublish_boot_utility(guest_image *memory)
+void VshPrxRegistry::unpublish(guest_image *memory, LoadedModule &module)
 {
-    for (const auto &[symbol, address] : utility_exports_)
+    for (const auto &[symbol, address] : module.exports)
         exports_.erase(symbol);
-    utility_exports_.clear();
-    for (auto &request : utility_bindings_) {
+    module.exports.clear();
+    for (auto &request : module.bindings) {
         guest_write(memory, request.slot, 4, request.original);
         pending_.push_back(std::move(request));
     }
-    utility_bindings_.clear();
+    module.bindings.clear();
 }
 
-uint32_t VshPrxRegistry::load_boot_utility(guest_image *memory, lv2_boot *lv2, const uint64_t args[4])
+VshPrxRegistry::LoadedModule *VshPrxRegistry::find_module(uint64_t id)
+{
+    for (auto &module : modules_)
+        if (module.id == id && module.state != ModuleState::absent)
+            return &module;
+    return nullptr;
+}
+
+uint32_t VshPrxRegistry::load_module(guest_image *memory, lv2_boot *lv2, uint64_t path_address,
+                                     uint32_t container_id, uint64_t flags, uint64_t options,
+                                     bool use_container)
 {
     std::string path;
-    if (!read_name(memory, args[0], path, 1024))
+    if (!read_name(memory, path_address, path, 1024))
         return bad_address;
-    std::printf("LV2 497 load PRX %s (container 0x%08" PRIx64 ", flags 0x%" PRIx64 ")\n",
-                path.c_str(), args[1], args[2]);
-    const auto *utility = vsh_aot_boot_utility();
-    if (!utility || path != "/dev_flash/sys/internal/libfs_utility2.sprx" || args[2])
+    if (use_container)
+        std::printf("LV2 497 load PRX %s (container 0x%08" PRIx32 ", flags 0x%" PRIx64 ")\n",
+                    path.c_str(), container_id, flags);
+    else
+        std::printf("LV2 480 load PRX %s (flags 0x%" PRIx64 ")\n", path.c_str(), flags);
+
+    size_t count = 0;
+    const auto *catalog = vsh_aot_prx_modules(&count);
+    const PrxModuleImage *image = nullptr;
+    size_t catalog_index = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (path == catalog[i].guest_path) {
+            image = &catalog[i];
+            catalog_index = i;
+            break;
+        }
+    }
+    if (!image || flags)
         return not_implemented;
-    if (utility_state_ != BootUtilityState::absent)
+
+    if (modules_.size() < count)
+        modules_.resize(count);
+    auto &slot = modules_[catalog_index];
+    if (slot.state != ModuleState::absent)
         return prx_already_loaded;
-    if (args[3] && !guest_span(memory, args[3], 8, false))
+    if (options && !guest_span(memory, options, 8, false))
         return bad_address;
-    auto *container = lv2_boot_get_container(lv2, static_cast<uint32_t>(args[1]));
-    if (!container)
-        return unknown_id;
-    const auto &[text, data] = utility->segments;
-    const auto size = (data.address + data.size - utility->base + 0xffffu) & ~0xffffu;
-    if (size > container->size - container->allocated)
+
+    lv2_memory_container *container = nullptr;
+    if (use_container) {
+        container = lv2_boot_get_container(lv2, container_id);
+        if (!container)
+            return unknown_id;
+    }
+
+    const auto &[text, data] = image->segments;
+    const auto size = (data.address + data.size - image->base + 0xffffu) & ~0xffffu;
+    if (container && size > container->size - container->allocated)
         return no_memory;
     if (!guest_map(memory, text.address, text.size, false))
         return no_memory;
@@ -158,43 +194,63 @@ uint32_t VshPrxRegistry::load_boot_utility(guest_image *memory, lv2_boot *lv2, c
         guest_unmap(memory, text.address);
         return no_memory;
     }
-    for (const auto &segment : utility->segments)
+    for (const auto &segment : image->segments)
         std::memcpy(guest_span(memory, segment.address, segment.size, false),
-                    utility->bytes + (segment.address - utility->base), segment.size);
+                    image->bytes + (segment.address - image->base), segment.size);
 
     Exports unused;
     std::vector<Import> imports;
-    auto result = read_table(memory, utility->imports, utility->import_size, unused, &imports);
+    auto result = read_table(memory, image->imports, image->import_size, unused, &imports);
+    size_t linked = 0;
+    size_t weak_unresolved = 0;
     if (!result) {
-        for (const auto &request : imports)
+        for (const auto &request : imports) {
             if (!exports_.contains(request.symbol)) {
+                if (request.weak) {
+                    ++weak_unresolved;
+                    continue;
+                }
                 const auto &[library, nid, kind] = request.symbol;
-                std::printf("Missing boot utility import %s NID 0x%08" PRIx32 "\n", library.c_str(), nid);
+                std::printf("Missing %s import %s NID 0x%08" PRIx32 "\n",
+                            image->name, library.c_str(), nid);
                 result = not_implemented;
                 break;
             }
+        }
     }
     if (result) {
         guest_unmap(memory, data.address);
         guest_unmap(memory, text.address);
         return result;
     }
-    for (const auto &request : imports)
-        guest_write(memory, request.slot, 4, exports_.at(request.symbol));
+    for (const auto &request : imports) {
+        const auto found = exports_.find(request.symbol);
+        if (found != exports_.end()) {
+            guest_write(memory, request.slot, 4, found->second);
+            ++linked;
+        }
+    }
 
-    container->allocated += size;
-    utility_container_ = container;
-    utility_allocation_ = size;
-    utility_state_ = BootUtilityState::loaded;
-    std::printf("Mapped libfs_utility2, id 0x%08" PRIx32 ", linked %zu function imports\n",
-                boot_utility_id, imports.size());
-    return boot_utility_id;
+    if (container)
+        container->allocated += size;
+    slot.image = image;
+    slot.id = first_module_id + static_cast<uint32_t>(catalog_index);
+    slot.container = container;
+    slot.allocation = size;
+    slot.state = ModuleState::loaded;
+    std::printf("Mapped %s, id 0x%08" PRIx32 ", linked %zu function imports",
+                image->name, slot.id, linked);
+    if (weak_unresolved)
+        std::printf(" (%zu weak unresolved)", weak_unresolved);
+    std::putchar('\n');
+    return slot.id;
 }
 
-uint32_t VshPrxRegistry::boot_utility_lifecycle(guest_image *memory, uint64_t id, uint64_t options,
-                                                bool start)
+uint32_t VshPrxRegistry::module_lifecycle(guest_image *memory, uint64_t id, uint64_t options,
+                                          bool start)
 {
-    if (id != boot_utility_id || utility_state_ == BootUtilityState::absent)
+    auto *module = find_module(id);
+    if (!module)
         return not_implemented;
     if (!guest_span(memory, options, 8, false))
         return bad_address;
@@ -206,46 +262,46 @@ uint32_t VshPrxRegistry::boot_utility_lifecycle(guest_image *memory, uint64_t id
 
     switch (guest_read(memory, options + 8, 8) & 0xf) {
     case 1: {
-        const auto required = start ? BootUtilityState::loaded : BootUtilityState::started;
-        if (utility_state_ != required)
+        const auto required = start ? ModuleState::loaded : ModuleState::started;
+        if (module->state != required)
             return invalid_argument;
-        const auto *utility = vsh_aot_boot_utility();
+        const auto *image = module->image;
         if (start) {
             Exports exports;
-            if (const auto status = read_table(memory, utility->exports, utility->export_size, exports, nullptr))
+            if (const auto status = read_table(memory, image->exports, image->export_size, exports, nullptr))
                 return status;
-            if (const auto status = publish(memory, std::move(exports), {}, true))
+            if (const auto status = publish(memory, std::move(exports), {}, module))
                 return status;
         }
-        const auto descriptor = start ? utility->start_descriptor : utility->stop_descriptor;
+        const auto descriptor = start ? image->start_descriptor : image->stop_descriptor;
         guest_write(memory, options + 0x10, 8, descriptor);
         if (size == 0x28)
             guest_write(memory, options + 0x20, 8, UINT64_MAX);
-        utility_state_ = start ? BootUtilityState::starting : BootUtilityState::stopping;
-        std::printf("LV2 %u supplied libfs_utility2 %s descriptor 0x%08" PRIx32 "\n",
-                    start ? 481u : 482u, start ? "start" : "stop", descriptor);
+        module->state = start ? ModuleState::starting : ModuleState::stopping;
+        std::printf("LV2 %u supplied %s %s descriptor 0x%08" PRIx32 "\n",
+                    start ? 481u : 482u, image->name, start ? "start" : "stop", descriptor);
         return 0;
     }
     case 2: {
-        const auto required = start ? BootUtilityState::starting : BootUtilityState::stopping;
-        if (utility_state_ != required)
+        const auto required = start ? ModuleState::starting : ModuleState::stopping;
+        if (module->state != required)
             return invalid_argument;
         const auto result = guest_read(memory, options + 0x18, 8);
         if (!start && result) {
-            utility_state_ = BootUtilityState::started;
+            module->state = ModuleState::started;
             return prx_cannot_stop;
         }
         if (!start || result) {
-            unpublish_boot_utility(memory);
-            utility_state_ = BootUtilityState::stopped;
+            unpublish(memory, *module);
+            module->state = ModuleState::stopped;
             if (start) {
-                unload_boot_utility(memory, id, 0);
+                unload_module(memory, id, 0);
                 return static_cast<uint32_t>(result);
             }
-            std::puts("LV2 482 libfs_utility2 module_stop completed");
+            std::printf("LV2 482 %s module_stop completed\n", module->image->name);
         } else {
-            utility_state_ = BootUtilityState::started;
-            std::puts("LV2 481 libfs_utility2 module_start returned resident");
+            module->state = ModuleState::started;
+            std::printf("LV2 481 %s module_start returned resident\n", module->image->name);
         }
         return 0;
     }
@@ -254,23 +310,23 @@ uint32_t VshPrxRegistry::boot_utility_lifecycle(guest_image *memory, uint64_t id
     }
 }
 
-uint32_t VshPrxRegistry::unload_boot_utility(guest_image *memory, uint64_t id, uint64_t flags)
+uint32_t VshPrxRegistry::unload_module(guest_image *memory, uint64_t id, uint64_t flags)
 {
-    if (id != boot_utility_id || utility_state_ == BootUtilityState::absent)
+    auto *module = find_module(id);
+    if (!module)
         return prx_unknown_module;
     if (flags)
         return not_implemented;
-    if (utility_state_ != BootUtilityState::loaded && utility_state_ != BootUtilityState::stopped)
+    if (module->state != ModuleState::loaded && module->state != ModuleState::stopped)
         return prx_not_removable;
 
-    const auto *utility = vsh_aot_boot_utility();
-    for (const auto &segment : utility->segments)
+    const auto *image = module->image;
+    for (const auto &segment : image->segments)
         guest_unmap(memory, segment.address);
-    utility_container_->allocated -= utility_allocation_;
-    utility_container_ = nullptr;
-    utility_allocation_ = 0;
-    utility_state_ = BootUtilityState::absent;
-    std::puts("LV2 483 unloaded libfs_utility2 and released its container allocation");
+    if (module->container)
+        module->container->allocated -= module->allocation;
+    std::printf("LV2 483 unloaded %s\n", image->name);
+    *module = {};
     return 0;
 }
 

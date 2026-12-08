@@ -42,14 +42,14 @@ python tools/build_vsh.py work/vsh.elf --sdk /path/to/ps3recomp
 
 On Windows, add `--zig zig` to the build command and run `work/vsh-aot/ps3-vsh-boot.exe`. To cross-build a Windows executable, also pass `--target x86_64-windows-gnu`.
 
-The default build completes all 172 original VSH constructors, starts the first eight PPU workers, and reaches the first firmware module load request. To run that module, convert `dev_flash/sys/internal/libfs_utility2.sprx` to `work/libfs_utility2.elf` using the same SELF-to-ELF command above and include it in the build.
+The default build completes all 172 original VSH constructors, starts the first eight PPU workers, and reaches the first firmware module load request. To run through the flash utility and audio module startup, convert `dev_flash/sys/internal/libfs_utility2.sprx` to `work/libfs_utility2.elf` and `dev_flash/sys/internal/sys_audio.sprx` to `work/sys_audio.elf` using the same SELF-to-ELF command above and include them in the build.
 
 ```sh
-python tools/build_vsh.py work/vsh.elf --sdk /path/to/ps3recomp --boot-utility-elf work/libfs_utility2.elf
-./work/vsh-aot/ps3-vsh-boot work/vsh.elf --dev-flash2 /path/to/guest-flash2 --dev-flash3 /path/to/guest-flash3
+python tools/build_vsh.py work/vsh.elf --sdk /path/to/ps3recomp --boot-utility-elf work/libfs_utility2.elf --prx-elf work/sys_audio.elf
+./work/vsh-aot/ps3-vsh-boot work/vsh.elf --dev-flash /path/to/dev_flash --dev-flash2 /path/to/guest-flash2 --dev-flash3 /path/to/guest-flash3 --dev-hdd0 /path/to/guest-hdd0
 ```
 
-The host maps the original utility, links its imports, and executes its start and stop routines. The optional `--dev-flash2` and `--dev-flash3` directories provide read-only directory enumeration. Two empty local directories are sufficient to reproduce the current boot checkpoint. The build accepts repeated `--expand 0xADDRESS` arguments to include additional guest entry points. Interactive boot still requires an original XMB RSX frame and a visible selection change after host input.
+The host maps the original PRX modules, links their imports (preserving unresolved weak imports), and executes their start and stop routines. The optional `--dev-flash`, `--dev-flash2`, `--dev-flash3`, and `--dev-hdd0` directories back guest filesystem operations (`/dev_flash` is read-only; empty directories are sufficient for flash2, flash3, and hdd0 at the current checkpoint). The build accepts repeated `--prx-elf PATH`, `--expand 0xADDRESS`, and `--opt {O0,O1,O2}` arguments. Interactive boot still requires SPU handling, the remaining XMB modules, an original XMB RSX frame, and a visible selection change after host input.
 
 ## Prepare the original XMB modules
 

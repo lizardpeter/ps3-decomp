@@ -493,7 +493,8 @@ static bool vsh_tls_init_thread(struct boot_thread *thread, struct guest_image *
     return !memory->faulted;
 }
 
-static bool run_vsh(struct guest_image *memory, const char *flash2_root, const char *flash3_root)
+static bool run_vsh(struct guest_image *memory, const char *flash_root, const char *flash2_root,
+                    const char *flash3_root, const char *hdd0_root)
 {
     const uint32_t stack_base = 0xd0000000;
     const uint32_t stack_size = 0x10000;
@@ -527,10 +528,12 @@ static bool run_vsh(struct guest_image *memory, const char *flash2_root, const c
         && vsh_tls_init_thread(&thread, memory);
 #ifdef PS3_VSH_AOT
     if (success)
-        success = vsh_aot_run(&thread, memory, &lv2, flash2_root, flash3_root);
+        success = vsh_aot_run(&thread, memory, &lv2, flash_root, flash2_root, flash3_root, hdd0_root);
 #else
+    (void)flash_root;
     (void)flash2_root;
     (void)flash3_root;
+    (void)hdd0_root;
 #endif
     if (memory->faulted)
         fprintf(stderr, "Guest memory fault at 0x%08" PRIx64 "\n", memory->fault_address);
@@ -542,20 +545,28 @@ static bool run_vsh(struct guest_image *memory, const char *flash2_root, const c
 
 int main(int argc, char **argv)
 {
+    const char *flash_root = NULL;
     const char *flash2_root = NULL;
     const char *flash3_root = NULL;
+    const char *hdd0_root = NULL;
 #ifdef PS3_VSH_AOT
     bool valid = argc >= 2 && argc % 2 == 0;
     for (int i = 2; valid && i < argc; i += 2) {
-        if (!flash2_root && !strcmp(argv[i], "--dev-flash2"))
+        if (!flash_root && !strcmp(argv[i], "--dev-flash"))
+            flash_root = argv[i + 1];
+        else if (!flash2_root && !strcmp(argv[i], "--dev-flash2"))
             flash2_root = argv[i + 1];
         else if (!flash3_root && !strcmp(argv[i], "--dev-flash3"))
             flash3_root = argv[i + 1];
+        else if (!hdd0_root && !strcmp(argv[i], "--dev-hdd0"))
+            hdd0_root = argv[i + 1];
         else
             valid = false;
     }
     if (!valid) {
-        fprintf(stderr, "Usage: %s path/to/vsh.elf [--dev-flash2 DIRECTORY] [--dev-flash3 DIRECTORY]\n",
+        fprintf(stderr,
+                "Usage: %s path/to/vsh.elf [--dev-flash DIR] [--dev-flash2 DIR]"
+                " [--dev-flash3 DIR] [--dev-hdd0 DIR]\n",
                 argv[0]);
 #else
     if (argc != 2) {
@@ -568,7 +579,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "Could not load a matching retail 4.93 VSH ELF: %s\n", argv[1]);
         return 1;
     }
-    const bool success = run_vsh(&memory, flash2_root, flash3_root);
+    const bool success = run_vsh(&memory, flash_root, flash2_root, flash3_root, hdd0_root);
     guest_release(&memory);
     return success ? 0 : 1;
 }

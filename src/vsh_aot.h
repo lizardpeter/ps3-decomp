@@ -15,7 +15,8 @@ extern "C" {
 
 bool vsh_aot_verify_image(struct guest_image *image);
 bool vsh_aot_run(struct boot_thread *thread, struct guest_image *image, struct lv2_boot *lv2,
-                 const char *flash2_root, const char *flash3_root);
+                 const char *flash_root, const char *flash2_root, const char *flash3_root,
+                 const char *hdd0_root);
 
 #ifdef __cplusplus
 }

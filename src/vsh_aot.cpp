@@ -24,7 +24,14 @@ constexpr uint32_t cell_eperm = 0x80010009;
 constexpr uint32_t cell_ebusy = 0x8001000a;
 constexpr uint32_t cell_etimedout = 0x8001000b;
 
-enum class WaitKind { none, mutex, condition, semaphore };
+enum class WaitKind { none, mutex, condition, semaphore, event_queue, event_flag };
+
+struct EventMessage {
+    uint64_t source;
+    uint64_t data1;
+    uint64_t data2;
+    uint64_t data3;
+};
 
 struct PpuRunner {
     std::jmp_buf halt;
@@ -39,6 +46,10 @@ struct PpuRunner {
     uint64_t wait_order{};
     uint32_t wait_id{};
     lv2_mutex *mutex{};
+    EventMessage received_event{};
+    uint64_t wait_bitptn{};
+    uint32_t wait_mode{};
+    uint64_t flag_result{};
 };
 
 struct Dispatch {
@@ -52,6 +63,7 @@ struct Dispatch {
     unsigned completed_constructors{};
     VshPrxRegistry prx{};
     VshFs fs{};
+    std::map<uint32_t, std::vector<EventMessage>> event_queues;
     std::mutex execution;
     std::condition_variable changed;
     uint64_t next_wait_order{};
@@ -112,6 +124,28 @@ extern "C" void vm_write8(uint64_t address, uint8_t value) { write_memory(addres
 extern "C" void vm_write16(uint64_t address, uint16_t value) { write_memory(address, 2, value); }
 extern "C" void vm_write32(uint64_t address, uint32_t value) { write_memory(address, 4, value); }
 extern "C" void vm_write64(uint64_t address, uint64_t value) { write_memory(address, 8, value); }
+
+extern "C" void vm_raw_read_bytes(uint64_t address, void *dst, size_t size)
+{
+    const auto *src = guest_span(active->memory, static_cast<uint32_t>(address), size, false);
+    if (!src) {
+        active->memory->faulted = true;
+        active->memory->fault_address = address;
+        vsh_aot_stop(&current->cpu, current->cpu.cia, "guest read fault");
+    }
+    std::memcpy(dst, src, size);
+}
+
+extern "C" void vm_raw_write_bytes(uint64_t address, const void *src, size_t size)
+{
+    auto *dst = guest_span(active->memory, static_cast<uint32_t>(address), size, true);
+    if (!dst) {
+        active->memory->faulted = true;
+        active->memory->fault_address = address;
+        vsh_aot_stop(&current->cpu, current->cpu.cia, "guest write fault");
+    }
+    std::memcpy(dst, src, size);
+}
 
 /* Guest code and memory accesses run under the same execution lock. */
 extern "C" int ppu_stwcx32(uint64_t address, uint32_t expected, uint32_t value)
@@ -309,6 +343,136 @@ static uint32_t post_semaphore(uint32_t id, int32_t count)
     return 0;
 }
 
+static const lv2_event_queue *find_event_queue(uint32_t id)
+{
+    for (size_t i = 0; i < active->lv2->event_queue_count; ++i)
+        if (active->lv2->event_queues[i].id == id)
+            return &active->lv2->event_queues[i];
+    return nullptr;
+}
+
+static uint32_t receive_event_queue(ppu_context *ctx, uint32_t id, uint64_t timeout)
+{
+    const auto *queue = find_event_queue(id);
+    if (!queue)
+        return cell_esrch;
+    auto &pending = active->event_queues[id];
+    if (!pending.empty()) {
+        const auto msg = pending.front();
+        pending.erase(pending.begin());
+        ctx->gpr[4] = msg.source;
+        ctx->gpr[5] = msg.data1;
+        ctx->gpr[6] = msg.data2;
+        ctx->gpr[7] = msg.data3;
+        return 0;
+    }
+    std::printf("LV2 130 PPU 0x%08" PRIx32 " waiting on event queue 0x%08" PRIx32 " (%s)\n",
+                current->id, id, queue->name);
+    if (!wait_on_object(WaitKind::event_queue, id, timeout))
+        return cell_etimedout;
+    ctx->gpr[4] = current->received_event.source;
+    ctx->gpr[5] = current->received_event.data1;
+    ctx->gpr[6] = current->received_event.data2;
+    ctx->gpr[7] = current->received_event.data3;
+    return 0;
+}
+
+static uint32_t send_event_port(uint32_t port_id, uint64_t d1, uint64_t d2, uint64_t d3)
+{
+    const lv2_event_port *port = nullptr;
+    for (size_t i = 0; i < active->lv2->event_port_count; ++i)
+        if (active->lv2->event_ports[i].id == port_id) {
+            port = &active->lv2->event_ports[i];
+            break;
+        }
+    if (!port)
+        return cell_esrch;
+    if (!port->queue_id)
+        return cell_einval;
+    const auto *queue = find_event_queue(port->queue_id);
+    if (!queue)
+        return cell_esrch;
+    const EventMessage msg{port->name, d1, d2, d3};
+    std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> waiters;
+    const auto end = waiters_for(WaitKind::event_queue, queue->id, queue->protocol == 1, waiters);
+    if (end != waiters.begin()) {
+        waiters[0]->received_event = msg;
+        waiters[0]->waiting = WaitKind::none;
+        active->changed.notify_all();
+        return 0;
+    }
+    auto &pending = active->event_queues[queue->id];
+    if (pending.size() >= queue->capacity)
+        return cell_ebusy;
+    pending.push_back(msg);
+    return 0;
+}
+
+static bool match_event_flag(uint64_t value, uint64_t bitptn, uint32_t mode)
+{
+    const uint32_t cond = mode & 0xf;
+    if (cond == 1) // SYS_EVENT_FLAG_WAIT_AND
+        return (value & bitptn) == bitptn;
+    if (cond == 2) // SYS_EVENT_FLAG_WAIT_OR
+        return (value & bitptn) != 0;
+    return false;
+}
+
+static void apply_event_flag_clear(lv2_event_flag *flag, uint64_t bitptn, uint32_t mode)
+{
+    if (mode & 0x10) // SYS_EVENT_FLAG_WAIT_CLEAR
+        flag->value &= ~bitptn;
+    else if (mode & 0x20) // SYS_EVENT_FLAG_WAIT_CLEAR_ALL
+        flag->value = 0;
+}
+
+static uint32_t wait_event_flag(uint32_t id, uint64_t bitptn, uint32_t mode,
+                                uint64_t result_addr, uint64_t timeout, bool blocking)
+{
+    auto *flag = lv2_boot_get_event_flag(active->lv2, id);
+    if (!flag)
+        return cell_esrch;
+    if (result_addr && !guest_span(active->memory, result_addr, 8, true))
+        return 0x8001000d;
+    if (match_event_flag(flag->value, bitptn, mode)) {
+        const uint64_t val = flag->value;
+        apply_event_flag_clear(flag, bitptn, mode);
+        if (result_addr)
+            guest_write(active->memory, result_addr, 8, val);
+        return 0;
+    }
+    if (!blocking)
+        return cell_ebusy;
+    current->wait_bitptn = bitptn;
+    current->wait_mode = mode;
+    std::printf("LV2 85 PPU 0x%08" PRIx32 " waiting on event flag 0x%08" PRIx32 " (%s, bitptn 0x%" PRIx64 ")\n",
+                current->id, id, flag->name, bitptn);
+    if (!wait_on_object(WaitKind::event_flag, id, timeout))
+        return cell_etimedout;
+    if (result_addr)
+        guest_write(active->memory, result_addr, 8, current->flag_result);
+    return 0;
+}
+
+static uint32_t set_event_flag(uint32_t id, uint64_t bitptn)
+{
+    auto *flag = lv2_boot_get_event_flag(active->lv2, id);
+    if (!flag)
+        return cell_esrch;
+    flag->value |= bitptn;
+    std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> waiters;
+    const auto end = waiters_for(WaitKind::event_flag, id, flag->protocol == 1, waiters);
+    for (auto it = waiters.begin(); it != end; ++it) {
+        if (match_event_flag(flag->value, (*it)->wait_bitptn, (*it)->wait_mode)) {
+            (*it)->flag_result = flag->value;
+            apply_event_flag_clear(flag, (*it)->wait_bitptn, (*it)->wait_mode);
+            (*it)->waiting = WaitKind::none;
+        }
+    }
+    active->changed.notify_all();
+    return 0;
+}
+
 static void worker_entry(Dispatch *state, PpuRunner *worker, uint32_t address)
 {
     std::unique_lock lock(state->execution);
@@ -374,6 +538,14 @@ extern "C" void lv2_syscall(ppu_context *ctx)
     case 53:
         ctx->gpr[3] = start_worker(object);
         break;
+    case 85:
+    case 86:
+        ctx->gpr[3] = wait_event_flag(object, ctx->gpr[4], static_cast<uint32_t>(ctx->gpr[5]),
+                                      ctx->gpr[6], number == 85 ? ctx->gpr[7] : 0, number == 85);
+        break;
+    case 87:
+        ctx->gpr[3] = set_event_flag(object, ctx->gpr[4]);
+        break;
     case 92:
     case 93:
         ctx->gpr[3] = wait_semaphore(object, ctx->gpr[4], number == 92);
@@ -397,6 +569,87 @@ extern "C" void lv2_syscall(ppu_context *ctx)
     case 109:
         ctx->gpr[3] = signal_condition(object, number == 109);
         break;
+    case 113:
+        std::printf("LV2 113 PPU 0x%08" PRIx32 " waiting on lwcond 0x%08" PRIx32 "\n",
+                    current->id, object);
+        ctx->gpr[3] = wait_on_object(WaitKind::condition, object, ctx->gpr[5]) ? 0 : cell_etimedout;
+        break;
+    case 115:
+    case 116: {
+        std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> waiters;
+        const auto end = waiters_for(WaitKind::condition, object, true, waiters);
+        uint32_t woken = 0;
+        for (auto it = waiters.begin(); it != end; ++it) {
+            (*it)->waiting = WaitKind::none;
+            ++woken;
+            if (number == 115)
+                break;
+        }
+        active->changed.notify_all();
+        ctx->gpr[3] = number == 116 ? woken : 0;
+        break;
+    }
+    case 129:
+        if (!find_event_queue(object)) {
+            ctx->gpr[3] = UINT32_C(0x80010005);
+            break;
+        }
+        active->event_queues.erase(object);
+        ctx->gpr[3] = 0;
+        break;
+    case 130:
+        ctx->gpr[3] = receive_event_queue(ctx, object, ctx->gpr[5]);
+        break;
+    case 131: {
+        if (!find_event_queue(object)) {
+            ctx->gpr[3] = UINT32_C(0x80010005);
+            break;
+        }
+        const uint32_t max_count = (uint32_t)ctx->gpr[5];
+        auto &pending = active->event_queues[object];
+        uint32_t count = 0;
+        while (count < max_count && !pending.empty()) {
+            const EventMessage event = pending.front();
+            pending.erase(pending.begin());
+            const uint64_t addr = ctx->gpr[4] + (uint64_t)count * 32;
+            if (!guest_span(active->memory, addr, 32, true)) {
+                ctx->gpr[3] = UINT32_C(0x8001000d);
+                goto tryreceive_done;
+            }
+            guest_write(active->memory, addr, 8, event.source);
+            guest_write(active->memory, addr + 8, 8, event.data1);
+            guest_write(active->memory, addr + 16, 8, event.data2);
+            guest_write(active->memory, addr + 24, 8, event.data3);
+            ++count;
+        }
+        if (ctx->gpr[6]) {
+            if (!guest_span(active->memory, ctx->gpr[6], 4, true)) {
+                ctx->gpr[3] = UINT32_C(0x8001000d);
+                break;
+            }
+            guest_write(active->memory, ctx->gpr[6], 4, count);
+        }
+        ctx->gpr[3] = 0;
+    tryreceive_done:
+        break;
+    }
+    case 133:
+        if (!find_event_queue(object)) {
+            ctx->gpr[3] = UINT32_C(0x80010005);
+            break;
+        }
+        active->event_queues[object].clear();
+        ctx->gpr[3] = 0;
+        break;
+    case 138:
+        ctx->gpr[3] = send_event_port(object, ctx->gpr[4], ctx->gpr[5], ctx->gpr[6]);
+        break;
+    case 540:
+        std::printf("LV2 540 PPU 0x%08" PRIx32 " waiting for USB events (handle 0x%08" PRIx32 ")\n",
+                    current->id, object);
+        wait_on_object(WaitKind::event_queue, UINT32_C(0x54000000), 0);
+        ctx->gpr[3] = 0;
+        break;
     case 484:
         ctx->gpr[3] = active->prx.register_module(active->memory, ctx->gpr[3], ctx->gpr[4]);
         if (ctx->gpr[3])
@@ -409,25 +662,44 @@ extern "C" void lv2_syscall(ppu_context *ctx)
             std::printf("LV2 486 failed at 0x%08" PRIx64 ": 0x%08" PRIx64 "\n",
                         ctx->cia, ctx->gpr[3]);
         break;
+    case 480:
+        ctx->gpr[3] = active->prx.load_module(active->memory, active->lv2, ctx->gpr[3], 0,
+                                              ctx->gpr[4], ctx->gpr[5], false);
+        if (ctx->gpr[3] == UINT32_C(0x80010003))
+            vsh_aot_stop(ctx, ctx->cia, "PRX loading required");
+        break;
     case 481:
     case 482:
-        ctx->gpr[3] = active->prx.boot_utility_lifecycle(active->memory, ctx->gpr[3],
-                                                        ctx->gpr[5], number == 481);
+        ctx->gpr[3] = active->prx.module_lifecycle(active->memory, ctx->gpr[3],
+                                                   ctx->gpr[5], number == 481);
         if (ctx->gpr[3] == UINT32_C(0x80010003))
             vsh_aot_stop(ctx, ctx->cia, "PRX lifecycle handling required");
         break;
     case 483:
-        ctx->gpr[3] = active->prx.unload_boot_utility(active->memory, ctx->gpr[3], ctx->gpr[4]);
+        ctx->gpr[3] = active->prx.unload_module(active->memory, ctx->gpr[3], ctx->gpr[4]);
         break;
     case 497:
-        ctx->gpr[3] = active->prx.load_boot_utility(active->memory, active->lv2, &ctx->gpr[3]);
+        ctx->gpr[3] = active->prx.load_module(active->memory, active->lv2, ctx->gpr[3],
+                                              static_cast<uint32_t>(ctx->gpr[4]), ctx->gpr[5],
+                                              ctx->gpr[6], true);
         if (ctx->gpr[3] == UINT32_C(0x80010003))
             vsh_aot_stop(ctx, ctx->cia, "PRX loading required");
         break;
     case 801:
-        ctx->gpr[3] = VshFs::log_open_file(active->memory, ctx->gpr[3], ctx->gpr[4]);
+        ctx->gpr[3] = active->fs.open_file(active->memory, &ctx->gpr[3]);
         if (ctx->gpr[3] == UINT32_C(0x80010003))
             vsh_aot_stop(ctx, ctx->cia, "guest file open required");
+        break;
+    case 802:
+        ctx->gpr[3] = active->fs.read_file(active->memory, object, ctx->gpr[4], ctx->gpr[5],
+                                           ctx->gpr[6]);
+        break;
+    case 803:
+        ctx->gpr[3] = active->fs.write_file(active->memory, object, ctx->gpr[4], ctx->gpr[5],
+                                            ctx->gpr[6]);
+        break;
+    case 804:
+        ctx->gpr[3] = active->fs.close_file(object);
         break;
     case 805:
         ctx->gpr[3] = active->fs.open_directory(active->memory, ctx->gpr[3], ctx->gpr[4]);
@@ -440,9 +712,33 @@ extern "C" void lv2_syscall(ppu_context *ctx)
     case 807:
         ctx->gpr[3] = active->fs.close_directory(object);
         break;
+    case 808:
+        ctx->gpr[3] = active->fs.stat_path(active->memory, ctx->gpr[3], ctx->gpr[4]);
+        if (ctx->gpr[3] == UINT32_C(0x80010003))
+            vsh_aot_stop(ctx, ctx->cia, "guest stat mount required");
+        break;
+    case 809:
+        ctx->gpr[3] = active->fs.fstat_file(active->memory, object, ctx->gpr[4]);
+        break;
+    case 811:
+        ctx->gpr[3] = active->fs.make_directory(active->memory, ctx->gpr[3],
+                                                static_cast<uint32_t>(ctx->gpr[4]));
+        if (ctx->gpr[3] == UINT32_C(0x80010003))
+            vsh_aot_stop(ctx, ctx->cia, "guest mkdir mount required");
+        break;
+    case 814:
+        ctx->gpr[3] = active->fs.unlink_path(active->memory, ctx->gpr[3]);
+        if (ctx->gpr[3] == UINT32_C(0x80010003))
+            vsh_aot_stop(ctx, ctx->cia, "guest unlink mount required");
+        break;
     case 817:
         ctx->gpr[3] = VshFs::control(active->memory, object, static_cast<uint32_t>(ctx->gpr[4]),
                                     ctx->gpr[5], ctx->gpr[6]);
+        break;
+    case 818:
+        ctx->gpr[3] = active->fs.lseek_file(active->memory, object,
+                                            static_cast<int64_t>(ctx->gpr[4]),
+                                            static_cast<uint32_t>(ctx->gpr[5]), ctx->gpr[6]);
         break;
     case 837:
         ctx->gpr[3] = active->fs.mount_request(active->memory, &ctx->gpr[3]);
@@ -519,15 +815,16 @@ static void dispatch(Dispatch *state, uint32_t address)
 }
 
 extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *lv2,
-                            const char *flash2_root, const char *flash3_root)
+                            const char *flash_root, const char *flash2_root,
+                            const char *flash3_root, const char *hdd0_root)
 {
     if (!vsh_aot_verify_image(image)) {
         std::fputs("VSH executable differs from the generated startup code\n", stderr);
         return false;
     }
     Dispatch state{.main = {}, .workers = {}, .memory = image, .lv2 = lv2};
-    if (!state.fs.configure(flash2_root, flash3_root)) {
-        std::fputs("Cannot use the supplied guest flash directories\n", stderr);
+    if (!state.fs.configure(flash_root, flash2_root, flash3_root, hdd0_root)) {
+        std::fputs("Cannot use the supplied guest filesystem directories\n", stderr);
         return false;
     }
     active = &state;

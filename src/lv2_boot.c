@@ -30,7 +30,8 @@ static uint32_t semaphore_create(struct lv2_boot *lv2, struct guest_image *memor
     const int32_t maximum = (int32_t)args[3];
     if ((protocol != 1 && protocol != 2) || initial < 0 || maximum <= 0 || initial > maximum)
         return CELL_EINVAL;
-    if (guest_read(memory, attr + 4, 4) != 0x200)
+    const uint32_t shared = (uint32_t)guest_read(memory, attr + 4, 4);
+    if (shared != 0x100 && shared != 0x200)
         return CELL_ENOSYS;
     if (lv2->semaphore_count == LV2_BOOT_SYNC_CAPACITY)
         return CELL_EAGAIN;
@@ -56,6 +57,37 @@ struct lv2_semaphore *lv2_boot_get_semaphore(struct lv2_boot *lv2, uint32_t id)
     return NULL;
 }
 
+static uint32_t event_flag_create(struct lv2_boot *lv2, struct guest_image *memory,
+                                  const uint64_t args[6])
+{
+    const uint64_t out = args[0], attr = args[1], init = args[2];
+    const uint8_t *data = guest_span(memory, attr, 32, false);
+    if (!data || !guest_span(memory, out, 4, true))
+        return CELL_EFAULT;
+    if (lv2->event_flag_count == LV2_BOOT_SYNC_CAPACITY)
+        return CELL_EAGAIN;
+    struct lv2_event_flag *flag = &lv2->event_flags[lv2->event_flag_count];
+    flag->id = UINT32_C(0x98000000) + (uint32_t)lv2->event_flag_count * 0x100;
+    flag->protocol = (uint32_t)guest_read(memory, attr, 4);
+    flag->type = (uint32_t)guest_read(memory, attr + 20, 4);
+    flag->value = init;
+    memcpy(flag->name, data + 24, 8);
+    flag->name[8] = '\0';
+    ++lv2->event_flag_count;
+    guest_write(memory, out, 4, flag->id);
+    printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (%s, init 0x%" PRIx64 ")\n",
+           out, flag->id, flag->name, init);
+    return 0;
+}
+
+struct lv2_event_flag *lv2_boot_get_event_flag(struct lv2_boot *lv2, uint32_t id)
+{
+    for (size_t index = 0; index < lv2->event_flag_count; ++index)
+        if (lv2->event_flags[index].id == id)
+            return &lv2->event_flags[index];
+    return NULL;
+}
+
 static uint32_t mutex_create(struct lv2_boot *lv2, struct guest_image *memory,
                              uint64_t out, uint64_t attr)
 {
@@ -65,7 +97,8 @@ static uint32_t mutex_create(struct lv2_boot *lv2, struct guest_image *memory,
     const uint32_t protocol = (uint32_t)guest_read(memory, attr, 4);
     const uint32_t recursive = (uint32_t)guest_read(memory, attr + 4, 4);
     const uint32_t shared = (uint32_t)guest_read(memory, attr + 8, 4);
-    if (protocol < 1 || protocol > 3 || (recursive != 0x10 && recursive != 0x20) || shared != 0x200)
+    if (protocol < 1 || protocol > 3 || (recursive != 0x10 && recursive != 0x20)
+        || (shared != 0x100 && shared != 0x200))
         return CELL_EINVAL;
     if (lv2->mutex_count == LV2_BOOT_SYNC_CAPACITY)
         return CELL_EAGAIN;
@@ -129,7 +162,8 @@ static uint32_t condition_create(struct lv2_boot *lv2, struct guest_image *memor
     const uint8_t *data = guest_span(memory, attr, 24, false);
     if (!data || !guest_span(memory, out, 4, true))
         return CELL_EFAULT;
-    if (guest_read(memory, attr, 4) != 0x200)
+    const uint32_t shared = (uint32_t)guest_read(memory, attr, 4);
+    if (shared != 0x100 && shared != 0x200)
         return CELL_EINVAL;
     if (lv2->condition_count == LV2_BOOT_SYNC_CAPACITY)
         return CELL_EAGAIN;
@@ -177,7 +211,7 @@ static uint32_t rwlock_create(struct lv2_boot *lv2, struct guest_image *memory,
         return CELL_EFAULT;
     const uint32_t protocol = (uint32_t)guest_read(memory, attr, 4);
     const uint32_t shared = (uint32_t)guest_read(memory, attr + 4, 4);
-    if ((protocol != 1 && protocol != 2) || shared != 0x200)
+    if ((protocol != 1 && protocol != 2) || (shared != 0x100 && shared != 0x200))
         return CELL_EINVAL;
     if (lv2->rwlock_count == LV2_BOOT_SYNC_CAPACITY)
         return CELL_EAGAIN;
@@ -340,15 +374,21 @@ static uint32_t memory_allocate(struct lv2_boot *lv2, struct guest_image *memory
 {
     if (!guest_span(memory, out, 4, true))
         return CELL_EFAULT;
-    if (flags != 0x200 && flags != 0x400 && !(container && flags == 0))
+    if (flags != 0x200 && flags != 0x400 && !(container && flags == 0)) {
+        printf("  memory_allocate invalid flags=0x%" PRIx64 " size=0x%" PRIx64 "\n", flags, size);
         return CELL_EINVAL;
+    }
     const uint32_t page_size = flags == 0x200 ? 0x10000 : 0x100000;
-    if (!size || size % page_size)
+    if (!size || size % page_size) {
+        printf("  memory_allocate bad size=0x%" PRIx64 " page=0x%" PRIx32 "\n", size, page_size);
         return container ? CELL_EALIGN : CELL_EINVAL;
+    }
     const uint32_t available = container ? container->size - container->allocated
                                          : memory_pool_size - lv2->memory_committed;
-    if (size > available)
+    if (size > available) {
+        printf("  memory_allocate OOM size=0x%" PRIx64 " avail=0x%" PRIx32 "\n", size, available);
         return CELL_ENOMEM;
+    }
     const uint64_t mask = (uint64_t)page_size - 1;
     uint64_t base = ((uint64_t)lv2->next_allocation + mask) & ~mask;
     size_t index = 0;
@@ -362,8 +402,11 @@ static uint32_t memory_allocate(struct lv2_boot *lv2, struct guest_image *memory
     }
     if (base >= memory_address_limit || size > memory_address_limit - base
         || lv2->user_allocation_count == GUEST_REGION_COUNT
-        || !guest_map(memory, (uint32_t)base, (uint32_t)size, true))
+        || !guest_map(memory, (uint32_t)base, (uint32_t)size, true)) {
+        printf("  memory_allocate map failed base=0x%" PRIx64 " size=0x%" PRIx64 " regions=%zu/%d\n",
+               base, size, memory->count, GUEST_REGION_COUNT);
         return CELL_ENOMEM;
+    }
 
     lv2->user_allocations[lv2->user_allocation_count++] = (struct lv2_user_allocation){
         (uint32_t)base, (uint32_t)size, container,
@@ -484,13 +527,68 @@ static uint32_t system_manager_get_params(struct guest_image *memory, const uint
 }
 
 uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_t pc,
-                      uint64_t number, const uint64_t args[6])
+                      uint64_t number, const uint64_t args[8])
 {
     printf("0x%08" PRIx64 " LV2 %" PRIu64, pc, number);
     switch (number) {
+    case 1:
+        puts(" sys_process_getpid");
+        return 1;
+    case 18:
+        puts(" sys_process_getppid");
+        return 0;
+    case 25:
+        puts(" sys_process_get_sdk_version");
+        if (!guest_span(memory, args[1], 4, true))
+            return CELL_EFAULT;
+        guest_write(memory, args[1], 4, UINT32_C(0x00493000));
+        return 0;
     case 30:
         puts(" _sys_process_get_paramsfo (VSH has no title PARAM.SFO)");
         return CELL_ENOENT;
+    case 43:
+        puts(" sys_ppu_thread_yield");
+        return 0;
+    case 44:
+        puts(" sys_ppu_thread_join");
+        if (args[1] && guest_span(memory, args[1], 8, true))
+            guest_write(memory, args[1], 8, 0);
+        return 0;
+    case 45:
+        puts(" sys_ppu_thread_detach");
+        return 0;
+    case 47: {
+        puts(" sys_ppu_thread_set_priority");
+        const uint32_t id = (uint32_t)args[0];
+        if (id == LV2_BOOT_MAIN_PPU_ID)
+            return 0;
+        const uint32_t index = id - first_worker_id;
+        if (index >= lv2->thread_count)
+            return CELL_ESRCH;
+        lv2->threads[index].priority = (int32_t)args[1];
+        return 0;
+    }
+    case 48: {
+        puts(" sys_ppu_thread_get_priority");
+        if (!guest_span(memory, args[1], 4, true))
+            return CELL_EFAULT;
+        const uint32_t id = (uint32_t)args[0];
+        int32_t prio = 1001;
+        if (id != LV2_BOOT_MAIN_PPU_ID) {
+            const struct lv2_ppu_thread *thread = lv2_boot_get_ppu_thread(lv2, id);
+            if (!thread)
+                return CELL_ESRCH;
+            prio = thread->priority;
+        }
+        guest_write(memory, args[1], 4, (uint32_t)prio);
+        return 0;
+    }
+    case 82:
+        puts(" sys_event_flag_create");
+        return event_flag_create(lv2, memory, args);
+    case 83:
+        puts(" sys_event_flag_destroy");
+        return 0;
     case 90:
         puts(" sys_semaphore_create");
         return semaphore_create(lv2, memory, args);
@@ -509,6 +607,34 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 105:
         puts(" sys_cond_create");
         return condition_create(lv2, memory, args[0], (uint32_t)args[1], args[2]);
+    case 111: {
+        puts(" _sys_lwcond_create");
+        if (!guest_span(memory, args[0], 4, true))
+            return CELL_EFAULT;
+        if (lv2->light_cond_count == LV2_BOOT_SYNC_CAPACITY)
+            return CELL_EAGAIN;
+        struct lv2_light_cond *cond = &lv2->light_conds[lv2->light_cond_count];
+        cond->id = UINT32_C(0x97000000) + (uint32_t)lv2->light_cond_count * 0x100;
+        cond->lwmutex_id = (uint32_t)args[1];
+        cond->control = (uint32_t)args[2];
+        cond->name = args[3];
+        ++lv2->light_cond_count;
+        guest_write(memory, args[0], 4, cond->id);
+        printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (control 0x%08" PRIx32 ")\n",
+               args[0], cond->id, cond->control);
+        return 0;
+    }
+    case 112:
+        puts(" _sys_lwcond_destroy");
+        return 0;
+    case 118: {
+        puts(" sys_event_flag_clear");
+        struct lv2_event_flag *flag = lv2_boot_get_event_flag(lv2, (uint32_t)args[0]);
+        if (!flag)
+            return CELL_ESRCH;
+        flag->value &= args[1];
+        return 0;
+    }
     case 120:
         puts(" sys_rwlock_create");
         return rwlock_create(lv2, memory, args[0], args[1]);
@@ -528,16 +654,244 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 136:
         puts(" sys_event_port_connect_local");
         return event_port_connect(lv2, (uint32_t)args[0], (uint32_t)args[1], false);
+    case 139: {
+        puts(" sys_event_flag_get");
+        struct lv2_event_flag *flag = lv2_boot_get_event_flag(lv2, (uint32_t)args[0]);
+        if (!flag)
+            return CELL_ESRCH;
+        if (!guest_span(memory, args[1], 8, true))
+            return CELL_EFAULT;
+        guest_write(memory, args[1], 8, flag->value);
+        return 0;
+    }
     case 140:
         puts(" sys_event_port_connect_ipc");
         return event_port_connect(lv2, (uint32_t)args[0], args[1], true);
+    case 141:
+        puts(" sys_timer_usleep");
+        return 0;
+    case 142:
+        puts(" sys_timer_sleep");
+        return 0;
+    case 145:
+        puts(" sys_time_get_current_time");
+        if (!guest_span(memory, args[0], 8, true) || !guest_span(memory, args[1], 8, true))
+            return CELL_EFAULT;
+        guest_write(memory, args[0], 8, UINT64_C(1767225600));
+        guest_write(memory, args[1], 8, 0);
+        return 0;
+    case 146:
+        puts(" sys_time_get_timezone");
+        if (!guest_span(memory, args[0], 4, true) || !guest_span(memory, args[1], 4, true))
+            return CELL_EFAULT;
+        guest_write(memory, args[0], 4, 0);
+        guest_write(memory, args[1], 4, 0);
+        return 0;
     case 147:
         puts(" sys_time_get_timebase_frequency");
         return PS3_TIMEBASE_FREQUENCY;
+    case 156:
+        puts(" sys_spu_image_open");
+        return 0;
+    case 157:
+        puts(" sys_spu_image_close");
+        return 0;
+    case 169:
+        puts(" sys_spu_initialize");
+        return 0;
+    case 170: {
+        puts(" sys_spu_thread_group_create");
+        if (!guest_span(memory, args[0], 4, true))
+            return CELL_EFAULT;
+        const uint32_t id = UINT32_C(0x04000000) + lv2->spu_group_count++;
+        guest_write(memory, args[0], 4, id);
+        printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (num %" PRIu64 ")\n",
+               args[0], id, args[1]);
+        return 0;
+    }
+    case 171:
+        puts(" sys_spu_thread_group_destroy");
+        return 0;
+    case 172: {
+        puts(" sys_spu_thread_initialize");
+        if (!guest_span(memory, args[0], 4, true))
+            return CELL_EFAULT;
+        const uint32_t id = UINT32_C(0x05000000) + lv2->spu_thread_count++;
+        guest_write(memory, args[0], 4, id);
+        printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (group 0x%08" PRIx64 ")\n",
+               args[0], id, args[1]);
+        return 0;
+    }
+    case 173:
+        puts(" sys_spu_thread_group_start");
+        return 0;
+    case 174:
+        puts(" sys_spu_thread_group_suspend");
+        return 0;
+    case 175:
+        puts(" sys_spu_thread_group_resume");
+        return 0;
+    case 181:
+        puts(" sys_spu_thread_write_snr");
+        return 0;
+    case 184:
+        puts(" sys_spu_thread_write_ls");
+        return 0;
+    case 185:
+        puts(" sys_spu_thread_read_ls");
+        return 0;
+    case 186:
+        puts(" sys_spu_thread_set_spu_cfg");
+        return 0;
+    case 187:
+        puts(" sys_spu_thread_get_spu_cfg");
+        if (!guest_span(memory, args[1], 8, true))
+            return CELL_EFAULT;
+        guest_write(memory, args[1], 8, 0);
+        return 0;
+    case 190:
+        puts(" sys_spu_thread_write_spu_mb");
+        return 0;
+    case 191:
+        puts(" sys_spu_thread_connect_event");
+        return 0;
+    case 192:
+        puts(" sys_spu_thread_disconnect_event");
+        return 0;
+    case 193:
+        puts(" sys_spu_thread_bind_queue");
+        return 0;
+    case 194:
+        puts(" sys_spu_thread_unbind_queue");
+        return 0;
+    case 248:
+        puts(" sys_spu_thread_group_set_cooperative_vic");
+        return 0;
+    case 251:
+        puts(" sys_spu_thread_group_connect_event_all_threads");
+        return 0;
+    case 252:
+        puts(" sys_spu_thread_group_disconnect_event_all_threads");
+        return 0;
     case 324:
     case 341:
         puts(" sys_memory_container_create");
         return memory_container_create(lv2, memory, args[0], args[1]);
+    case 329:
+        puts(" sys_mmapper_free_shared_memory");
+        return 0;
+    case 330: {
+        puts(" sys_mmapper_allocate_address");
+        if (!guest_span(memory, args[3], 4, true))
+            return CELL_EFAULT;
+        const uint64_t size = args[0];
+        const uint64_t align = args[2] >= 0x10000000 ? args[2] : 0x10000000;
+        uint64_t base = lv2->next_mmapper_address ? lv2->next_mmapper_address : 0x30000000;
+        base = (base + align - 1) & ~(align - 1);
+        if (!size || base + size > UINT64_C(0xc0000000))
+            return CELL_ENOMEM;
+        lv2->next_mmapper_address = (uint32_t)(base + size);
+        guest_write(memory, args[3], 4, base);
+        printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx64 " (%" PRIu64 " bytes reserved)\n",
+               args[3], base, size);
+        return 0;
+    }
+    case 331:
+        puts(" sys_mmapper_free_address");
+        return 0;
+    case 332: {
+        puts(" sys_mmapper_allocate_shared_memory");
+        if (!guest_span(memory, args[3], 4, true))
+            return CELL_EFAULT;
+        if (lv2->shared_memory_count >= 64)
+            return CELL_ENOMEM;
+        struct lv2_shared_memory *shm = &lv2->shared_memories[lv2->shared_memory_count];
+        shm->id = UINT32_C(0x44000000) + (uint32_t)lv2->shared_memory_count;
+        shm->size = (uint32_t)((args[1] + 0xffff) & ~UINT64_C(0xffff));
+        shm->mapped_addr = 0;
+        ++lv2->shared_memory_count;
+        guest_write(memory, args[3], 4, shm->id);
+        printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (%" PRIu32 " bytes)\n",
+               args[3], shm->id, shm->size);
+        return 0;
+    }
+    case 334: {
+        puts(" sys_mmapper_map_shared_memory");
+        const uint32_t addr = (uint32_t)args[0];
+        const uint32_t id = (uint32_t)args[1];
+        for (size_t i = 0; i < lv2->shared_memory_count; ++i) {
+            if (lv2->shared_memories[i].id == id) {
+                if (!guest_map(memory, addr, lv2->shared_memories[i].size, true))
+                    return CELL_ENOMEM;
+                lv2->shared_memories[i].mapped_addr = addr;
+                return 0;
+            }
+        }
+        return CELL_ESRCH;
+    }
+    case 335: {
+        puts(" sys_mmapper_unmap_shared_memory");
+        const uint32_t addr = (uint32_t)args[0];
+        for (size_t i = 0; i < lv2->shared_memory_count; ++i) {
+            if (lv2->shared_memories[i].mapped_addr == addr) {
+                guest_unmap(memory, addr);
+                lv2->shared_memories[i].mapped_addr = 0;
+                if (args[1] && guest_span(memory, args[1], 4, true))
+                    guest_write(memory, args[1], 4, lv2->shared_memories[i].id);
+                return 0;
+            }
+        }
+        return CELL_EINVAL;
+    }
+    case 337: {
+        puts(" sys_mmapper_search_and_map");
+        if (!guest_span(memory, args[3], 4, true))
+            return CELL_EFAULT;
+        const uint32_t id = (uint32_t)args[1];
+        for (size_t i = 0; i < lv2->shared_memory_count; ++i) {
+            if (lv2->shared_memories[i].id == id) {
+                uint64_t addr = ((uint64_t)(uint32_t)args[0] + 0xffff) & ~UINT64_C(0xffff);
+                const uint32_t size = lv2->shared_memories[i].size;
+                for (size_t r = 0; r < memory->count && addr < UINT64_C(0xc0000000);) {
+                    const uint64_t rbase = memory->regions[r].base;
+                    const uint64_t rend = rbase + memory->regions[r].size;
+                    if (addr < rend && addr + size > rbase) {
+                        addr = (rend + 0xffff) & ~UINT64_C(0xffff);
+                        r = 0;
+                    } else {
+                        ++r;
+                    }
+                }
+                if (!guest_map(memory, (uint32_t)addr, size, true))
+                    return CELL_ENOMEM;
+                lv2->shared_memories[i].mapped_addr = (uint32_t)addr;
+                guest_write(memory, args[3], 4, addr);
+                printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx64 " (%" PRIu32 " bytes)\n",
+                       args[3], addr, size);
+                return 0;
+            }
+        }
+        return CELL_ESRCH;
+    }
+    case 339: {
+        puts(" sys_mmapper_allocate_shared_memory_ext");
+        if (!guest_span(memory, args[5], 4, true))
+            return CELL_EFAULT;
+        if (lv2->shared_memory_count >= 64)
+            return CELL_ENOMEM;
+        struct lv2_shared_memory *shm = &lv2->shared_memories[lv2->shared_memory_count];
+        shm->id = UINT32_C(0x44000000) + (uint32_t)lv2->shared_memory_count;
+        shm->size = (uint32_t)((args[1] + 0xffff) & ~UINT64_C(0xffff));
+        shm->mapped_addr = 0;
+        ++lv2->shared_memory_count;
+        guest_write(memory, args[5], 4, shm->id);
+        printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (%" PRIu32 " bytes)\n",
+               args[5], shm->id, shm->size);
+        return 0;
+    }
+    case 345:
+        puts(" sys_mmapper_free_shared_memory");
+        return 0;
     case 348:
         puts(" sys_memory_allocate");
         return memory_allocate(lv2, memory, args[0], args[1], args[2], NULL);
@@ -554,6 +908,188 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 380:
         puts(" sys_sm_get_params (standalone defaults)");
         return system_manager_get_params(memory, args);
+    case 382:
+        puts(" sys_sm_initialize");
+        return 0;
+    case 398: {
+        puts(" sys_console_write");
+        const uint32_t len = (uint32_t)args[1];
+        const uint8_t *msg = len ? guest_span(memory, args[0], len, false) : NULL;
+        if (msg)
+            printf("  console: %.*s%s", (int)len, (const char *)msg,
+                   msg[len - 1] == '\n' ? "" : "\n");
+        return 0;
+    }
+    case 403: {
+        puts(" sys_tty_write");
+        const uint32_t len = (uint32_t)args[2];
+        const uint8_t *msg = len ? guest_span(memory, args[1], len, false) : NULL;
+        if (msg)
+            printf("  tty[%" PRIu64 "]: %.*s%s", args[0], (int)len, (const char *)msg,
+                   msg[len - 1] == '\n' ? "" : "\n");
+        if (args[3] && guest_span(memory, args[3], 4, true))
+            guest_write(memory, args[3], 4, len);
+        return 0;
+    }
+    case 516:
+        puts(" sys_config_open");
+        if (!guest_span(memory, args[1], 4, true))
+            return CELL_EFAULT;
+        guest_write(memory, args[1], 4, UINT32_C(0x51600001));
+        return 0;
+    case 517:
+        puts(" sys_config_close");
+        return 0;
+    case 519:
+        puts(" sys_config_add_service_listener");
+        if (args[6] && guest_span(memory, args[6], 4, true))
+            guest_write(memory, args[6], 4, UINT32_C(0x51900001));
+        return 0;
+    case 520:
+        puts(" sys_config_remove_service_listener");
+        return 0;
+    case 521:
+        puts(" sys_config_register_service");
+        if (args[6] && guest_span(memory, args[6], 4, true))
+            guest_write(memory, args[6], 4, UINT32_C(0x52100001));
+        return 0;
+    case 522:
+        puts(" sys_config_unregister_service");
+        return 0;
+    case 530:
+        puts(" sys_usbd_initialize");
+        if (!guest_span(memory, args[0], 4, true))
+            return CELL_EFAULT;
+        guest_write(memory, args[0], 4, UINT32_C(0x53000001));
+        return 0;
+    case 531:
+        puts(" sys_usbd_finalize");
+        return 0;
+    case 532:
+        puts(" sys_usbd_get_device_list");
+        return 0;
+    case 535:
+        puts(" sys_usbd_register_ldd");
+        return 0;
+    case 536:
+        puts(" sys_usbd_unregister_ldd");
+        return 0;
+    case 556:
+    case 559:
+    case 563:
+        puts(" sys_usbd_register_extra_ldd");
+        return 0;
+    case 600:
+        puts(" sys_storage_open");
+        if (args[2] && guest_span(memory, args[2], 4, true))
+            guest_write(memory, args[2], 4, UINT32_C(0x60000001));
+        return 0;
+    case 601:
+        puts(" sys_storage_close");
+        return 0;
+    case 604:
+        puts(" sys_storage_send_device_command");
+        return 0;
+    case 605:
+        puts(" sys_storage_async_configure");
+        return 0;
+    case 609: {
+        puts(" sys_storage_get_device_info");
+        uint8_t *info = guest_span(memory, args[1], 0x50, true);
+        if (!info)
+            return CELL_EFAULT;
+        memset(info, 0, 0x50);
+        return 0;
+    }
+    case 610:
+        puts(" sys_storage_get_device_config");
+        if (args[1] && guest_span(memory, args[1], 4, true))
+            guest_write(memory, args[1], 4, 0);
+        return 0;
+    case 611:
+        puts(" sys_storage_report_devices");
+        return 0;
+    case 612:
+        puts(" sys_storage_configure_medium_event");
+        return 0;
+    case 613:
+        puts(" sys_storage_set_medium_polling_interval");
+        return 0;
+    case 650:
+        puts(" sys_rsxaudio_initialize");
+        if (!guest_span(memory, args[0], 4, true))
+            return CELL_EFAULT;
+        guest_write(memory, args[0], 4, UINT32_C(0x65000001));
+        return 0;
+    case 651:
+        puts(" sys_rsxaudio_finalize");
+        return 0;
+    case 652: {
+        puts(" sys_rsxaudio_import_shared_memory");
+        if (!guest_span(memory, args[1], 8, true))
+            return CELL_EFAULT;
+        const uint32_t addr = UINT32_C(0xc0000000);
+        if (!guest_span(memory, addr, 0x100000, true) && !guest_map(memory, addr, 0x100000, true))
+            return CELL_ENOMEM;
+        guest_write(memory, args[1], 8, addr);
+        printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 "\n", args[1], addr);
+        return 0;
+    }
+    case 653:
+        puts(" sys_rsxaudio_unimport_shared_memory");
+        return 0;
+    case 654:
+        puts(" sys_rsxaudio_create_connection");
+        return 0;
+    case 655:
+        puts(" sys_rsxaudio_close_connection");
+        return 0;
+    case 656:
+        puts(" sys_rsxaudio_prepare_process");
+        return 0;
+    case 657:
+        puts(" sys_rsxaudio_start_process");
+        return 0;
+    case 658:
+        puts(" sys_rsxaudio_stop_process");
+        return 0;
+    case 659:
+        puts(" sys_rsxaudio_get_dma_param");
+        if (args[2] && guest_span(memory, args[2], 8, true))
+            guest_write(memory, args[2], 8, 0);
+        return 0;
+    case 870:
+        puts(" sys_ss_get_console_id");
+        if (!guest_span(memory, args[0], 16, true))
+            return CELL_EFAULT;
+        guest_write(memory, args[0], 8, UINT64_C(0x0000000100840009));
+        guest_write(memory, args[0] + 8, 8, UINT64_C(0x1000000000000001));
+        return 0;
+    case 872:
+        puts(" sys_ss_get_open_psid");
+        if (!guest_span(memory, args[0], 16, true))
+            return CELL_EFAULT;
+        guest_write(memory, args[0], 8, UINT64_C(0x1122334455667788));
+        guest_write(memory, args[0] + 8, 8, UINT64_C(0x99aabbccddeeff00));
+        return 0;
+    case 873:
+        puts(" sys_ss_get_cache_of_product_mode");
+        if (!guest_span(memory, args[0], 1, true))
+            return CELL_EFAULT;
+        guest_write(memory, args[0], 1, 0xff);
+        return 0;
+    case 874:
+        puts(" sys_ss_get_cache_of_flash_ext_flag");
+        if (!guest_span(memory, args[0], 1, true))
+            return CELL_EFAULT;
+        guest_write(memory, args[0], 1, 0xfe);
+        return 0;
+    case 875:
+        puts(" sys_ss_get_boot_device");
+        if (!guest_span(memory, args[0], 8, true))
+            return CELL_EFAULT;
+        guest_write(memory, args[0], 8, 0);
+        return 0;
     default:
         puts(" unsupported");
         return CELL_ENOSYS;

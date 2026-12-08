@@ -4,17 +4,31 @@
 #include "guest_image.h"
 
 #include <array>
+#include <cstdio>
 #include <filesystem>
 #include <string>
 #include <vector>
 
 class VshFs {
 public:
+    ~VshFs();
     uint32_t mount_request(guest_image *memory, const uint64_t args[3]);
-    static uint32_t log_open_file(guest_image *memory, uint64_t address, uint64_t flags);
     static uint32_t control(guest_image *memory, uint32_t fd, uint32_t operation, uint64_t argument,
                             uint64_t size);
-    bool configure(const char *flash2_root, const char *flash3_root);
+    bool configure(const char *flash_root, const char *flash2_root, const char *flash3_root,
+                   const char *hdd0_root);
+    uint32_t open_file(guest_image *memory, const uint64_t args[6]);
+    uint32_t read_file(guest_image *memory, uint32_t fd, uint64_t buffer, uint64_t size,
+                       uint64_t out);
+    uint32_t write_file(guest_image *memory, uint32_t fd, uint64_t buffer, uint64_t size,
+                        uint64_t out);
+    uint32_t close_file(uint32_t fd);
+    uint32_t stat_path(guest_image *memory, uint64_t path, uint64_t out);
+    uint32_t fstat_file(guest_image *memory, uint32_t fd, uint64_t out);
+    uint32_t make_directory(guest_image *memory, uint64_t path, uint32_t mode);
+    uint32_t unlink_path(guest_image *memory, uint64_t path);
+    uint32_t lseek_file(guest_image *memory, uint32_t fd, int64_t offset, uint32_t whence,
+                        uint64_t out);
     uint32_t open_directory(guest_image *memory, uint64_t path, uint64_t out);
     uint32_t read_directory(guest_image *memory, uint32_t fd, uint64_t out, uint64_t count);
     uint32_t close_directory(uint32_t fd);
@@ -30,12 +44,30 @@ private:
         size_t next{};
     };
 
-    Directory *directory(uint32_t fd);
+    struct OpenFile {
+        std::FILE *handle{};
+        std::filesystem::path host_path;
+        bool writable{};
+    };
 
+    struct ResolvedPath {
+        std::filesystem::path host;
+        bool writable{};
+    };
+
+    uint32_t resolve_path(const std::string &path, bool allow_missing_leaf,
+                          ResolvedPath &resolved) const;
+    Directory *directory(uint32_t fd);
+    OpenFile *file(uint32_t fd);
+
+    std::filesystem::path flash_root_;
     std::filesystem::path flash2_root_;
     std::filesystem::path flash3_root_;
+    std::filesystem::path hdd0_root_;
     bool flash3_mounted_{};
+    bool hdd0_mounted_{};
     std::array<Directory, 32> directories_{};
+    std::array<OpenFile, 64> files_{};
 };
 
 #endif

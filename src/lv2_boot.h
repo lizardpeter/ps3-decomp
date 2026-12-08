@@ -4,9 +4,9 @@
 #include "guest_image.h"
 
 enum {
-    LV2_BOOT_SYNC_CAPACITY = 256,
+    LV2_BOOT_SYNC_CAPACITY = 512,
     LV2_BOOT_CONTAINER_CAPACITY = 16,
-    LV2_BOOT_THREAD_CAPACITY = 16,
+    LV2_BOOT_THREAD_CAPACITY = 64,
 };
 
 struct lv2_semaphore {
@@ -85,6 +85,27 @@ struct lv2_ppu_thread {
     char name[28];
 };
 
+struct lv2_event_flag {
+    uint32_t id;
+    uint32_t protocol;
+    uint32_t type;
+    uint64_t value;
+    char name[9];
+};
+
+struct lv2_shared_memory {
+    uint32_t id;
+    uint32_t size;
+    uint32_t mapped_addr;
+};
+
+struct lv2_light_cond {
+    uint32_t id;
+    uint32_t lwmutex_id;
+    uint32_t control;
+    uint64_t name;
+};
+
 struct lv2_boot {
     struct lv2_semaphore semaphores[LV2_BOOT_SYNC_CAPACITY];
     size_t semaphore_count;
@@ -94,12 +115,16 @@ struct lv2_boot {
     size_t condition_count;
     struct lv2_light_mutex light_mutexes[LV2_BOOT_SYNC_CAPACITY];
     size_t light_mutex_count;
+    struct lv2_light_cond light_conds[LV2_BOOT_SYNC_CAPACITY];
+    size_t light_cond_count;
     struct lv2_rwlock rwlocks[LV2_BOOT_SYNC_CAPACITY];
     size_t rwlock_count;
     struct lv2_event_queue event_queues[LV2_BOOT_SYNC_CAPACITY];
     size_t event_queue_count;
     struct lv2_event_port event_ports[LV2_BOOT_SYNC_CAPACITY];
     size_t event_port_count;
+    struct lv2_event_flag event_flags[LV2_BOOT_SYNC_CAPACITY];
+    size_t event_flag_count;
     struct lv2_memory_container containers[LV2_BOOT_CONTAINER_CAPACITY];
     uint32_t container_count;
     struct lv2_ppu_thread threads[LV2_BOOT_THREAD_CAPACITY];
@@ -107,8 +132,13 @@ struct lv2_boot {
     uint32_t next_stack;
     uint32_t memory_committed;
     uint32_t next_allocation;
+    uint32_t next_mmapper_address;
     struct lv2_user_allocation user_allocations[GUEST_REGION_COUNT];
     size_t user_allocation_count;
+    struct lv2_shared_memory shared_memories[64];
+    size_t shared_memory_count;
+    uint32_t spu_group_count;
+    uint32_t spu_thread_count;
 };
 
 #define LV2_BOOT_MAIN_PPU_ID UINT32_C(0x01000000)
@@ -121,6 +151,7 @@ extern "C" {
 struct lv2_semaphore *lv2_boot_get_semaphore(struct lv2_boot *lv2, uint32_t id);
 struct lv2_mutex *lv2_boot_get_mutex(struct lv2_boot *lv2, uint32_t id);
 const struct lv2_condition *lv2_boot_get_condition(const struct lv2_boot *lv2, uint32_t id);
+struct lv2_event_flag *lv2_boot_get_event_flag(struct lv2_boot *lv2, uint32_t id);
 uint32_t lv2_boot_change_mutex(struct lv2_mutex *mutex, uint32_t thread_id, bool lock);
 
 struct lv2_memory_container *lv2_boot_get_container(struct lv2_boot *lv2, uint32_t id);
@@ -129,7 +160,7 @@ uint32_t lv2_boot_create_ppu_thread(struct lv2_boot *lv2, struct guest_image *me
 const struct lv2_ppu_thread *lv2_boot_get_ppu_thread(const struct lv2_boot *lv2, uint32_t id);
 
 uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_t pc,
-                      uint64_t number, const uint64_t args[6]);
+                      uint64_t number, const uint64_t args[8]);
 
 #ifdef __cplusplus
 }
