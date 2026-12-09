@@ -148,6 +148,17 @@ extern "C" void vm_raw_write_bytes(uint64_t address, const void *src, size_t siz
     std::memcpy(dst, src, size);
 }
 
+extern "C" uint8_t *vm_host_ptr(uint64_t address, size_t size, bool write)
+{
+    auto *ptr = guest_span(active->memory, static_cast<uint32_t>(address), size, write);
+    if (!ptr) {
+        active->memory->faulted = true;
+        active->memory->fault_address = address;
+        vsh_aot_stop(&current->cpu, current->cpu.cia, write ? "guest write fault" : "guest read fault");
+    }
+    return ptr;
+}
+
 /* Guest code and memory accesses run under the same execution lock. */
 extern "C" int ppu_stwcx32(uint64_t address, uint32_t expected, uint32_t value)
 {
@@ -645,6 +656,15 @@ extern "C" void lv2_syscall(ppu_context *ctx)
     case 138:
         ctx->gpr[3] = send_event_port(object, ctx->gpr[4], ctx->gpr[5], ctx->gpr[6]);
         break;
+    case 141:
+    case 142: {
+        const uint64_t us = (number == 142) ? (ctx->gpr[3] * 1000000ULL) : ctx->gpr[3];
+        if (us > 0)
+            wait_on_object(WaitKind::event_queue, UINT32_C(0x14100000),
+                           std::min<uint64_t>(us, UINT64_C(10000)));
+        ctx->gpr[3] = 0;
+        break;
+    }
     case 368: {
         const uint32_t max_len = static_cast<uint32_t>(ctx->gpr[4]);
         while (active->uart_rx_queue.empty() && !active->shutting_down) {
@@ -723,6 +743,9 @@ extern "C" void lv2_syscall(ppu_context *ctx)
         ctx->gpr[3] = size;
         break;
     }
+    case 378:
+        ctx->gpr[3] = UINT32_C(0x80010001); /* CELL_EAGAIN: no ext event pending */
+        break;
     case 540:
         std::printf("LV2 540 PPU 0x%08" PRIx32 " waiting for USB events (handle 0x%08" PRIx32 ")\n",
                     current->id, object);

@@ -82,12 +82,36 @@ KNOWN_PRX = {
     "libsre.elf": ("libsre", "/dev_flash/sys/external/libsre.sprx",
                    0x08a00000, "9e7ee6edc99b1d372686cf927b883b18f19ed4d32d1faf35e214cca4ae0737b6",
                    60000),
+    "libadec.elf": ("libadec", "/dev_flash/sys/external/libadec.sprx",
+                    0x08b00000, "88a8f75b97f59930c88695e4436383300f2112badfa44ea4e6dccad6eda60f61",
+                    20000),
+    "libac3dec.elf": ("libac3dec", "/dev_flash/sys/external/libac3dec.sprx",
+                      0x08c00000, "e6f24d86856b0b2ff50f4b8e904ec8810bc7ab18beb98c11457ccd07e516b2bd",
+                      35000),
+    "paf_ext.elf": ("paf_ext", "/dev_flash/vsh/module/paf_ext.sprx",
+                    0x08d00000, "6201c866ba2876de20e353edb80da3392645f756ceb89c176bfa4bb03263be46",
+                    80000),
+    "qglbase.elf": ("qglbase", "/dev_flash/vsh/module/qglbase.sprx",
+                    0x08e00000, "ae4dff29840c96e2e71e9662fff68fbec9cba1c64abfba6bdefcb1fcfe06a9ef",
+                    140000),
     "vshmain_ext.elf": ("vshmain_ext", "/dev_flash/vsh/module/vshmain_ext.sprx",
-                        0x08600000, None, 10000),
+                        0x08600000, "91c3a2c1f0bc069e136f3fbeca0a2da60ab4f52337cccd0534454269b6eca37d",
+                        30000),
+    "libfs_utility_init.elf": ("libfs_utility_init", "/dev_flash/sys/internal/libfs_utility_init.sprx",
+                               0x08f00000, "6fdcb1ab4a25c29230dbd5fdf0f2594ee8c9c5187ee3c13dbd384128c2504b9a",
+                               60000),
     "vshmain_util.elf": ("vshmain_util", "/dev_flash/vsh/module/vshmain_util.sprx",
-                         0x08700000, None, 10000),
+                         0x08700000, "808eabb8181d74c13167577e522c859a804e6236d10a1298d772de76dbb06916",
+                         15000),
     "xmb_plugin.elf": ("xmb_plugin", "/dev_flash/vsh/module/xmb_plugin.sprx",
-                       0x08400000, None, 12000),
+                       0x08400000, "553b3e212cb4b343f98f20f52664a4ffd8993b75318a003d892284b18f0462c9",
+                       55000),
+    "mms.elf": ("mms", "/dev_flash/vsh/module/mms.sprx",
+                0x09000000, "3b16fc41131fca40d058e790e517e8a43ca947f2ec5083d06afd54a7c4cb373f",
+                160000),
+    "custom_render_plugin.elf": ("custom_render_plugin", "/dev_flash/vsh/module/custom_render_plugin.sprx",
+                                 0x09200000, "63cdee01a142bd4b4cf565da7a866513bc94e5f58e5bf2ece5b630007c3aa088",
+                                 160000),
     "explore_plugin.elf": ("explore_plugin", "/dev_flash/vsh/module/explore_plugin.sprx",
                            0x08000000, None, 15000),
 }
@@ -601,14 +625,21 @@ def main():
                 if toc == 0x6f5558 and 0x380000 <= code < 0x3a0000 and code % 4 == 0:
                     paf_text_entries.add(code)
         ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(paf_text_entries), 120000, walk_fixed=True)])
+        sysutil_entries = set()
+        for _, seg_data in vsh.segments:
+            for off in range(0, len(seg_data) - 7, 4):
+                code, toc = struct.unpack_from(">II", seg_data, off)
+                if toc == 0x6f5558 and 0x5e8000 <= code < 0x650000 and code % 4 == 0:
+                    sysutil_entries.add(code)
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(sysutil_entries), 160000, walk_fixed=True)])
         covered = {a for s, e in ranges for a in range(s, e, 4)}
         all_cont = sorted({
-            e for s, e in ranges if s < 0x650000
-            and e not in covered
-            and any(es <= e and e + 4 <= ee for es, ee in vsh.executable_sections)
-            and branch_successors(e - 4, vsh.u32s(e - 4, 1)[0])[1]
+            e for s, e in ranges
+            if e not in covered
+            and any(es <= e and e + 4 <= ee for es, ee in image.executable_sections)
+            and branch_successors(e - 4, image.u32s(e - 4, 1)[0])[1]
         })
-        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, all_cont, 40000, walk_fixed=True)])
+        ranges = sorted([*ranges, *discover_blocks(image, ranges, all_cont, 40000, walk_fixed=True)])
     else:
         late_boot_entries = set()
         xreg_post_entries = set()
@@ -624,6 +655,7 @@ def main():
         gcm_entries = set()
         paf_ui_entries = set()
         paf_text_entries = set()
+        sysutil_entries = set()
     lifter = CheckedLifter()
     lifter.function_entries = {start for start, _ in ranges}
     instructions = [
@@ -646,7 +678,7 @@ def main():
         continuations = {
             function.fallthrough_to for function in lifter.functions if function.fallthrough_to
         }
-        refs = (lifter.call_targets | lifter.branch_targets | continuations | startup_entries | worker_entries | prx_entries | post_audio_entries | late_boot_entries | xreg_post_entries | vsh_subsys_entries | avset_entries | video_entries | av_post_entries | hid_sys_entries | vsh_core_entries | vsh_index_entries | vsh_boot2_entries | paf_entries | gcm_entries | paf_ui_entries | paf_text_entries) - emitted
+        refs = (lifter.call_targets | lifter.branch_targets | continuations | startup_entries | worker_entries | prx_entries | post_audio_entries | late_boot_entries | xreg_post_entries | vsh_subsys_entries | avset_entries | video_entries | av_post_entries | hid_sys_entries | vsh_core_entries | vsh_index_entries | vsh_boot2_entries | paf_entries | gcm_entries | paf_ui_entries | paf_text_entries | sysutil_entries) - emitted
         entries = [
             (target, end) for target in sorted(refs)
             for start, end in ranges if start < target < end
@@ -677,8 +709,21 @@ def main():
     code = code.replace(
         '#include "ppu_recomp.h"',
         '#include "ppu_recomp.h"\n#include "vsh_aot.h"\n#include "vsh_prx.h"\n'
-        'extern "C" [[noreturn]] void vsh_aot_stop(ppu_context*, uint64_t, const char*);',
+        'extern "C" [[noreturn]] void vsh_aot_stop(ppu_context*, uint64_t, const char*);\n'
+        'extern "C" uint8_t* vm_host_ptr(uint64_t, size_t, bool);',
         1,
+    )
+    code = code.replace(
+        'uint8_t* m = vm_base + (uint32_t)(ea & ~0xFULL); const uint8_t* s =',
+        'uint8_t* m = vm_host_ptr((uint32_t)(ea & ~0xFULL), 16, true); const uint8_t* s =',
+    )
+    code = code.replace(
+        'uint8_t* m = vm_base + (uint32_t)(ea & ~0xFULL);',
+        'uint8_t* m = vm_host_ptr((uint32_t)(ea & ~0xFULL), 16, false);',
+    )
+    code = code.replace(
+        'memset(vm_base + (uint32_t)ea, 0, 128);',
+        'memset(vm_host_ptr((uint32_t)ea, 128, true), 0, 128);',
     )
     code = re.sub(
         r"/\* missing continuation 0x([0-9A-F]+): halt \*/ return;",

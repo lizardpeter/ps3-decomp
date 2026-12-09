@@ -971,10 +971,12 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         putchar('\n');
         return size;
     }
-    case 375: case 376: case 377: case 378:
+    case 375: case 376: case 377:
     case 381: case 384: case 385: case 386:
         printf(" sys_sm_%" PRIu64 " (0x%" PRIx64 ")\n", number, args[0]);
         return 0;
+    case 378:
+        return UINT32_C(0x80010001); /* CELL_EAGAIN: no ext event pending */
     case 379:
         puts(" sys_sm_get_platform_info");
         if (args[0] && guest_span(memory, args[0], 24, true)) {
@@ -1097,6 +1099,9 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         return 0;
     case 613:
         puts(" sys_storage_set_medium_polling_interval");
+        return 0;
+    case 614: case 615: case 616: case 617: case 618: case 619:
+        printf(" sys_storage_%" PRIu64 " (cmd=0x%" PRIx64 ")\n", number, args[1]);
         return 0;
     case 621:
         printf(" sys_gamepad_ycon_if (pkt=0x%" PRIx64 ")\n", args[0]);
@@ -1256,6 +1261,9 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 677:
         printf(" sys_rsx_attribute (pkg=0x%" PRIx64 ", a2=0x%" PRIx64 ", a3=0x%" PRIx64 ")\n",
                args[0], args[1], args[2]);
+        return 0;
+    case 699:
+        printf(" sys_699 (0x%" PRIx64 ", 0x%" PRIx64 ")\n", args[0], args[1]);
         return 0;
     case 721:
         puts(" sys_net_abort");

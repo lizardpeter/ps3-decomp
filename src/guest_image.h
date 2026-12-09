@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { GUEST_REGION_COUNT = 128 };
+enum { GUEST_REGION_COUNT = 512 };
 
 struct guest_region {
     uint32_t base;

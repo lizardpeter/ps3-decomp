@@ -57,7 +57,7 @@ uint32_t VshPrxRegistry::read_table(guest_image *memory, uint64_t address, uint3
         const auto functions = static_cast<uint32_t>(guest_read(memory, record + 6, 2));
         const auto variables = static_cast<uint32_t>(guest_read(memory, record + 8, 2));
         const auto attributes = guest_read(memory, record + 4, 2);
-        if (guest_read(memory, record + 10, 2) || (imports && (variables || (attributes & import_function_references))))
+        if (guest_read(memory, record + 10, 2))
             return not_implemented;
         if (!imports && !(attributes & library_export))
             return not_implemented;
@@ -67,21 +67,44 @@ uint32_t VshPrxRegistry::read_table(guest_image *memory, uint64_t address, uint3
             return bad_address;
         const auto nids = guest_read(memory, record + 20, 4);
         const auto addresses = guest_read(memory, record + 24, 4);
+        const bool weak = (attributes & import_weak) != 0;
+        if (imports) {
+            if (functions && (!nids || !addresses || !guest_span(memory, nids, functions * 4, false)
+                              || !guest_span(memory, addresses, functions * 4, true)))
+                return bad_address;
+            for (uint32_t index = 0; index < functions; ++index) {
+                const auto nid = static_cast<uint32_t>(guest_read(memory, nids + 4 * index, 4));
+                const auto slot = static_cast<uint32_t>(addresses + 4 * index);
+                Symbol symbol{name, nid, SymbolKind::function};
+                imports->push_back({std::move(symbol), slot,
+                                    static_cast<uint32_t>(guest_read(memory, slot, 4)), weak});
+            }
+            if (variables) {
+                const auto vnids = guest_read(memory, record + 28, 4);
+                const auto vstubs = guest_read(memory, record + 32, 4);
+                if (!vnids || !vstubs || !guest_span(memory, vnids, variables * 4, false)
+                    || !guest_span(memory, vstubs, variables * 4, false))
+                    return bad_address;
+                for (uint32_t index = 0; index < variables; ++index) {
+                    const auto nid = static_cast<uint32_t>(guest_read(memory, vnids + 4 * index, 4));
+                    const auto slot = static_cast<uint32_t>(guest_read(memory, vstubs + 4 * index, 4));
+                    if (!slot || !guest_span(memory, slot, 4, true))
+                        continue;
+                    Symbol symbol{name, nid, SymbolKind::data};
+                    imports->push_back({std::move(symbol), slot,
+                                        static_cast<uint32_t>(guest_read(memory, slot, 4)), weak});
+                }
+            }
+            continue;
+        }
         const uint32_t count = functions + variables;
         if (count && (!nids || !addresses || !guest_span(memory, nids, count * 4, false)
-                      || !guest_span(memory, addresses, count * 4, imports != nullptr)))
+                      || !guest_span(memory, addresses, count * 4, false)))
             return bad_address;
-
-        const bool weak = (attributes & import_weak) != 0;
         for (uint32_t index = 0; index < count; ++index) {
             const auto nid = static_cast<uint32_t>(guest_read(memory, nids + 4 * index, 4));
             const auto slot = static_cast<uint32_t>(addresses + 4 * index);
             Symbol symbol{name, nid, index < functions ? SymbolKind::function : SymbolKind::data};
-            if (imports) {
-                imports->push_back({std::move(symbol), slot,
-                                    static_cast<uint32_t>(guest_read(memory, slot, 4)), weak});
-                continue;
-            }
             const auto value = static_cast<uint32_t>(guest_read(memory, slot, 4));
             // Function values are PPU descriptors. Data values can be absolute symbols.
             if (index < functions && (!value || !guest_span(memory, value, 8, false)))
@@ -185,18 +208,22 @@ uint32_t VshPrxRegistry::load_module(guest_image *memory, lv2_boot *lv2, uint64_
     }
 
     const auto &[text, data] = image->segments;
+    const uint32_t text_size = (data.address > text.address && text.address + text.size > data.address)
+                                   ? (data.address - text.address)
+                                   : text.size;
     const auto size = (data.address + data.size - image->base + 0xffffu) & ~0xffffu;
     if (container && size > container->size - container->allocated)
         return no_memory;
-    if (!guest_map(memory, text.address, text.size, false))
+    if (!guest_map(memory, text.address, text_size, false))
         return no_memory;
     if (!guest_map(memory, data.address, data.size, true)) {
         guest_unmap(memory, text.address);
         return no_memory;
     }
-    for (const auto &segment : image->segments)
-        std::memcpy(guest_span(memory, segment.address, segment.size, false),
-                    image->bytes + (segment.address - image->base), segment.size);
+    std::memcpy(guest_span(memory, text.address, text_size, false),
+                image->bytes + (text.address - image->base), text_size);
+    std::memcpy(guest_span(memory, data.address, data.size, false),
+                image->bytes + (data.address - image->base), data.size);
 
     Exports unused;
     std::vector<Import> imports;
@@ -274,7 +301,7 @@ uint32_t VshPrxRegistry::module_lifecycle(guest_image *memory, uint64_t id, uint
                 return status;
         }
         const auto descriptor = start ? image->start_descriptor : image->stop_descriptor;
-        guest_write(memory, options + 0x10, 8, descriptor);
+        guest_write(memory, options + 0x10, 8, descriptor ? static_cast<uint64_t>(descriptor) : UINT64_MAX);
         if (size == 0x28)
             guest_write(memory, options + 0x20, 8, UINT64_MAX);
         module->state = start ? ModuleState::starting : ModuleState::stopping;
