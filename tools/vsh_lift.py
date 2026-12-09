@@ -112,6 +112,78 @@ KNOWN_PRX = {
     "custom_render_plugin.elf": ("custom_render_plugin", "/dev_flash/vsh/module/custom_render_plugin.sprx",
                                  0x09200000, "63cdee01a142bd4b4cf565da7a866513bc94e5f58e5bf2ece5b630007c3aa088",
                                  160000),
+    "basic_plugins.elf": ("basic_plugins", "/dev_flash/vsh/module/basic_plugins.sprx",
+                          0x09400000, "29a7fec140c26b1b574fff6e05459935ec25498709a8efc08d5cc5da9c83bc3c",
+                          140000),
+    "mms_db_full.elf": ("mms_db_full", "/dev_flash/vsh/module/mms_db_full.sprx",
+                        0x09600000, "702389d386bf60598f5e72052afe1c28b90e8ce10695149a5d5d46426b963361",
+                        40000),
+    "mms_ext_full.elf": ("mms_ext_full", "/dev_flash/vsh/module/mms_ext_full.sprx",
+                         0x09700000, "683aae5ecd57013af5ba68ae0db72c44f8ea7615d1d45f69a1924bddc5f9f9ef",
+                         60000),
+    "mms_schema.elf": ("mms_schema", "/dev_flash/vsh/module/mms_schema.sprx",
+                       0x09800000, "ab833efdef5a06b437f918836b5524e9ff681bbe8a9020d1968689f483a8fefd",
+                       40000),
+    "libfs_utility_full.elf": ("libfs_utility_full", "/dev_flash/sys/internal/libfs_utility_full.sprx",
+                               0x09900000, "f519759b800c07059bc563354253c33bdfebb2fdb8387f79cfcc3aa875fe67c3",
+                               60000),
+    "paf_web.elf": ("paf_web", "/dev_flash/vsh/module/paf_web.sprx",
+                    0x09a00000, "72ec559ff8a1974f312d39d5630c7c8c13f61c0d72b3b0c39b0d1129b94508b3",
+                    80000),
+    "paf_psjs.elf": ("paf_psjs", "/dev_flash/vsh/module/paf_psjs.sprx",
+                     0x09b00000, "37437f3a42353ccb44872a405d0cac6cf7cc040d7a18c3aa434fe885539074ac",
+                     80000),
+    "libjpgdec.elf": ("libjpgdec", "/dev_flash/sys/external/libjpgdec.sprx",
+                      0x09c00000, "57130618073ca4f597e27f7975d0d99a0232a24958bc06ae76e91714804e9d6a",
+                      80000),
+    "libpngdec.elf": ("libpngdec", "/dev_flash/sys/external/libpngdec.sprx",
+                      0x09d00000, "d6bced62e9c62f27d0654cb9f44dc68e1e9f680b31ca6ba2f5032544a8c662b9",
+                      80000),
+    "libgifdec.elf": ("libgifdec", "/dev_flash/sys/external/libgifdec.sprx",
+                      0x09e00000, "9f2a6679374be561cf18c05f62cc2b6dfcd0c75e24ee8fd6adb5fadca97939ad",
+                      40000),
+    "libvdec.elf": ("libvdec", "/dev_flash/sys/external/libvdec.sprx",
+                    0x09f00000, "cb9c45ce75a74e0e39d84ff16a45af8d08f01f4ab1407dca0df43f1066b93b42",
+                    40000),
+    "libdmux.elf": ("libdmux", "/dev_flash/sys/external/libdmux.sprx",
+                    0x0a000000, "2a53cad71a50e2042a7f78ff61675e99deebbdb0be57ab6fdeeaf85b224ca918",
+                    20000),
+    "libdmuxpamf.elf": ("libdmuxpamf", "/dev_flash/sys/external/libdmuxpamf.sprx",
+                        0x0a100000, "792e1fd566717b15a6f5a270cbcb3092ce84abc7f562632fcc1bc580b5960579",
+                        30000),
+    "libpamf.elf": ("libpamf", "/dev_flash/sys/external/libpamf.sprx",
+                    0x0a200000, "363d9681d7f24201b1dfb9cc8714e7182a72a25a57734db2a7e1c3dccad09646",
+                    20000),
+    "libatxdec.elf": ("libatxdec", "/dev_flash/sys/external/libatxdec.sprx",
+                      0x0a300000, "cad06f3a72111aca8f4d6a9c7397310a40a9ef98c703406a75935aaa422f1da1",
+                      30000),
+    "libat3dec.elf": ("libat3dec", "/dev_flash/sys/external/libat3dec.sprx",
+                      0x0a400000, "67f51c3a556fef540ca5da15b1f7560d949640a7607fe4629c3c767264b6ad1b",
+                      30000),
+    "libavcdec.elf": ("libavcdec", "/dev_flash/sys/external/libavcdec.sprx",
+                      0x0a500000, "3667a85df27de2da8c05980f4465a4c9a2f0e7c549edd5c316c339583688d23a",
+                      40000),
+    "libatrac3plus.elf": ("libatrac3plus", "/dev_flash/sys/external/libatrac3plus.sprx",
+                          0x0a700000, "85b16a71db983ba298c881d4f439e0930969a1455d07fbebbe59ea4a3df04151",
+                          20000),
+    "libsmvd4.elf": ("libsmvd4", "/dev_flash/sys/external/libsmvd4.sprx",
+                     0x0a800000, "ea645aeab23737affd3d410656151ab25e7f4a44cc9147ac4d6e294496a60a94",
+                     40000),
+    "libasfparser2.elf": ("libasfparser2", "/dev_flash/sys/internal/libasfparser2.sprx",
+                          0x0a900000, "2aac176ee7edf89c9793611dc2c8cba9e187bbcb4ad0514097dd9a977e467273",
+                          40000),
+    "msmw1.elf": ("msmw1", "/dev_flash/vsh/module/msmw1.sprx",
+                  0x0aa00000, "5124e012085e83d15f3b3a2f3c08fe11c918ca23003f28c407271df03816442f",
+                  80000),
+    "msmw2.elf": ("msmw2", "/dev_flash/vsh/module/msmw2.sprx",
+                  0x0ab00000, "44cea7dd54da54895f6aa7a5065d9c699be3072f34b9d8e2278f0e995b30c3d4",
+                  120000),
+    "sacd.elf": ("sacd", "/dev_flash/vsh/module/sacd.sprx",
+                 0x0ad00000, "86fceb231ade166b6b88f979f4c879d67c7fc97c2626486e7f9ce318944c2cda",
+                 30000),
+    "libmtp.elf": ("libmtp", "/dev_flash/vsh/module/libmtp.sprx",
+                   0x0ae00000, "8c17672b719181545e40e5fe34a7827f98ffb6109b8c09379d3decf043de6407",
+                   40000),
     "explore_plugin.elf": ("explore_plugin", "/dev_flash/vsh/module/explore_plugin.sprx",
                            0x08000000, None, 15000),
 }
@@ -170,17 +242,87 @@ def prx_images_source(prepared):
     return "\n".join(lines) + "\n"
 
 
-def prepare_prx_module(image, vsh, path, prx_type, providers):
+def prx_var_exports(module, data, base):
+    exp_top, exp_end = struct.unpack_from(">II", module.data, module.modinfo_off + 0x24)
+    out = {}
+    off = exp_top
+    while off < exp_end:
+        size = data[off]
+        if size < 28:
+            break
+        funcs, vars_ = struct.unpack_from(">HH", data, off + 6)
+        name_ptr, nids_ptr, addrs_ptr = struct.unpack_from(">III", data, off + 16)
+        if vars_ and name_ptr and nids_ptr and addrs_ptr:
+            name_off = name_ptr - base
+            name_end = data.find(b"\0", name_off)
+            lib = data[name_off:name_end].decode("ascii", errors="ignore")
+            for i in range(funcs, funcs + vars_):
+                nid, = struct.unpack_from(">I", data, (nids_ptr - base) + i * 4)
+                val, = struct.unpack_from(">I", data, (addrs_ptr - base) + i * 4)
+                out[(lib, nid)] = val
+        off += size
+    return out
+
+
+def apply_prx_var_imports(module, data, base, var_providers):
+    imp_top, imp_end = struct.unpack_from(">II", module.data, module.modinfo_off + 0x2c)
+    patched = 0
+    off = imp_top
+    while off < imp_end:
+        size = data[off]
+        if size < 36:
+            break
+        vars_, = struct.unpack_from(">H", data, off + 8)
+        if vars_:
+            name_ptr = struct.unpack_from(">I", data, off + 16)[0]
+            vnid_ptr, vstub_ptr = struct.unpack_from(">II", data, off + 28)
+            if name_ptr and vnid_ptr and vstub_ptr:
+                name_off = name_ptr - base
+                name_end = data.find(b"\0", name_off)
+                lib = data[name_off:name_end].decode("ascii", errors="ignore")
+                for i in range(vars_):
+                    nid, = struct.unpack_from(">I", data, (vnid_ptr - base) + i * 4)
+                    stub_ptr, = struct.unpack_from(">I", data, (vstub_ptr - base) + i * 4)
+                    target = var_providers.get((lib, nid))
+                    if target is None or not stub_ptr or stub_ptr < base:
+                        continue
+                    pos = stub_ptr - base
+                    while pos + 12 <= len(data):
+                        rel_type, patch_addr, addend = struct.unpack_from(">III", data, pos)
+                        if rel_type == 0:
+                            break
+                        pos += 12
+                        if patch_addr < base:
+                            continue
+                        poff = patch_addr - base
+                        val = (target + addend) & 0xffffffff
+                        if rel_type == 1 and poff + 4 <= len(data):
+                            struct.pack_into(">I", data, poff, val)
+                            patched += 1
+                        elif rel_type == 4 and poff + 2 <= len(data):
+                            struct.pack_into(">H", data, poff, val & 0xffff)
+                            patched += 1
+                        elif rel_type == 6 and poff + 2 <= len(data):
+                            struct.pack_into(">H", data, poff, ((val + 0x8000) >> 16) & 0xffff)
+                            patched += 1
+        off += size
+    return patched
+
+
+def prepare_prx_module(image, vsh, path, prx_type, providers, preloaded=None):
     info = KNOWN_PRX.get(path.name)
     if not info:
         raise ValueError(f"unsupported PRX module {path.name}")
     name, guest_path, base, expected_sha256, budget = info
-    module = prx_type(path)
-    if expected_sha256 and hashlib.sha256(module.data).hexdigest() != expected_sha256:
-        raise ValueError(f"{name} ELF differs from the retail 4.93 module")
-    if len(module.loads) != 2:
-        raise ValueError(f"expected text and data segments in {name}")
-    data, _ = ds_relocations(module, base)
+    if preloaded is not None:
+        module, data = preloaded
+    else:
+        module = prx_type(path)
+        if expected_sha256 and hashlib.sha256(module.data).hexdigest() != expected_sha256:
+            raise ValueError(f"{name} ELF differs from the retail 4.93 module")
+        if len(module.loads) != 2:
+            raise ValueError(f"expected text and data segments in {name}")
+        data, _ = ds_relocations(module, base)
     layout = boot_utility_layout(module, data, base)
     _, _, module_exports, module_imports = module.parse_modinfo(data, base)
     image.add_module(module, base, data)
@@ -265,28 +407,32 @@ def branch_successors(address, word):
 def jtable_targets(image, bctr_addr):
     if bctr_addr < 8:
         return []
-    prev, = image.u32s(bctr_addr - 4, 1)
+    prev2, prev = image.u32s(bctr_addr - 8, 2)
     if prev != 0x7c0903a6:  # mtctr r0
+        return []
+    if (prev2 & 0xfc1f07ff) != 0x7c000214:  # add r0, r0, rN
         return []
     base = bctr_addr + 4
     if not any(start <= base and base + 4 <= end for start, end in image.executable_sections):
         return []
     first_rel, = struct.unpack(">i", image.read(base, 4))
-    if not (4 <= first_rel <= 0x1000) or first_rel % 4:
+    if first_rel == 0 or not (-0x10000 < first_rel < 0x10000) or first_rel % 4:
         return []
-    min_t = base + first_rel
+    min_fwd = base + first_rel if first_rel > 0 else base + 0x1000
     targets = set()
     off = 0
-    while base + off < min_t:
+    while base + off < min_fwd:
         if not any(start <= base + off and base + off + 4 <= end
                    for start, end in image.executable_sections):
-            return []
-        rel, = struct.unpack(">i", image.read(base + off, 4))
-        t = base + rel
-        if not (base < t < base + 0x10000) or t % 4:
             break
-        if t < min_t:
-            min_t = t
+        rel, = struct.unpack(">i", image.read(base + off, 4))
+        if rel == 0 or not (-0x10000 < rel < 0x10000) or rel % 4:
+            break
+        t = base + rel
+        if not any(start <= t and t + 4 <= end for start, end in image.executable_sections):
+            break
+        if rel > 0 and t < min_fwd:
+            min_fwd = t
         targets.add(t)
         off += 4
     return sorted(targets)
@@ -427,14 +573,40 @@ def main():
     post_audio_entries = set()
     if prx_paths:
         from lift_prx import Prx
+        vsh_exports = libraries(vsh, EXPORTS)
         providers = {
             (library["library"], int(entry["nid"], 16)): int(entry["target"], 16)
-            for library in libraries(vsh, EXPORTS)
+            for library in vsh_exports
             for entry in library["entries"]
             if entry["kind"] == "function"
         }
+        var_providers = {
+            (library["library"], int(entry["nid"], 16)): int(entry["target"], 16)
+            for library in vsh_exports
+            for entry in library["entries"]
+            if entry["kind"] == "variable"
+        }
+        preloaded_prx = []
         for path in prx_paths:
-            meta, entries, budget = prepare_prx_module(image, vsh, path, Prx, providers)
+            info = KNOWN_PRX.get(path.name)
+            if not info:
+                raise ValueError(f"unsupported PRX module {path.name}")
+            name, _, base, expected_sha256, _ = info
+            module = Prx(path)
+            if expected_sha256 and hashlib.sha256(module.data).hexdigest() != expected_sha256:
+                raise ValueError(f"{name} ELF differs from the retail 4.93 module")
+            if len(module.loads) != 2:
+                raise ValueError(f"expected text and data segments in {name}")
+            data, _ = ds_relocations(module, base)
+            data = bytearray(data)
+            var_providers.update(prx_var_exports(module, data, base))
+            preloaded_prx.append((path, name, module, base, data))
+        total_vpatches = 0
+        for path, name, module, base, data in preloaded_prx:
+            total_vpatches += apply_prx_var_imports(module, data, base, var_providers)
+        print(f"Applied {total_vpatches} static PRX variable-import patches")
+        for path, _, module, _, data in preloaded_prx:
+            meta, entries, budget = prepare_prx_module(image, vsh, path, Prx, providers, preloaded=(module, data))
             prepared_prx.append(meta)
             prx_entries.update(entries)
             prx_blocks = discover_blocks(image, ranges, sorted(entries), budget)
@@ -608,9 +780,9 @@ def main():
         for _, seg_data in vsh.segments:
             for off in range(0, len(seg_data) - 7, 4):
                 code, toc = struct.unpack_from(">II", seg_data, off)
-                if toc == 0x6f5558 and 0x030000 <= code < 0x080000 and code % 4 == 0:
+                if toc == 0x6f5558 and 0x010000 <= code < 0x080000 and code % 4 == 0:
                     gcm_entries.add(code)
-        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(gcm_entries), 160000, walk_fixed=True)])
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(gcm_entries), 240000, walk_fixed=True)])
         paf_ui_entries = set()
         for _, seg_data in vsh.segments:
             for off in range(0, len(seg_data) - 7, 4):
@@ -629,9 +801,23 @@ def main():
         for _, seg_data in vsh.segments:
             for off in range(0, len(seg_data) - 7, 4):
                 code, toc = struct.unpack_from(">II", seg_data, off)
-                if toc == 0x6f5558 and 0x5e8000 <= code < 0x650000 and code % 4 == 0:
+                if toc == 0x6f5558 and 0x560000 <= code < 0x650000 and code % 4 == 0:
                     sysutil_entries.add(code)
-        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(sysutil_entries), 160000, walk_fixed=True)])
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(sysutil_entries), 280000, walk_fixed=True)])
+        paf_rco_entries = set()
+        for _, seg_data in vsh.segments:
+            for off in range(0, len(seg_data) - 7, 4):
+                code, toc = struct.unpack_from(">II", seg_data, off)
+                if toc == 0x6f5558 and 0x300000 <= code < 0x380000 and code % 4 == 0:
+                    paf_rco_entries.add(code)
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(paf_rco_entries), 240000, walk_fixed=True)])
+        mms_db_entries = set()
+        for _, seg_data in vsh.segments:
+            for off in range(0, len(seg_data) - 7, 4):
+                code, toc = struct.unpack_from(">II", seg_data, off)
+                if toc == 0x6f5558 and 0x490000 <= code < 0x560000 and code % 4 == 0:
+                    mms_db_entries.add(code)
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(mms_db_entries), 320000, walk_fixed=True)])
         covered = {a for s, e in ranges for a in range(s, e, 4)}
         all_cont = sorted({
             e for s, e in ranges
@@ -656,6 +842,8 @@ def main():
         paf_ui_entries = set()
         paf_text_entries = set()
         sysutil_entries = set()
+        paf_rco_entries = set()
+        mms_db_entries = set()
     lifter = CheckedLifter()
     lifter.function_entries = {start for start, _ in ranges}
     instructions = [
@@ -678,7 +866,7 @@ def main():
         continuations = {
             function.fallthrough_to for function in lifter.functions if function.fallthrough_to
         }
-        refs = (lifter.call_targets | lifter.branch_targets | continuations | startup_entries | worker_entries | prx_entries | post_audio_entries | late_boot_entries | xreg_post_entries | vsh_subsys_entries | avset_entries | video_entries | av_post_entries | hid_sys_entries | vsh_core_entries | vsh_index_entries | vsh_boot2_entries | paf_entries | gcm_entries | paf_ui_entries | paf_text_entries | sysutil_entries) - emitted
+        refs = (lifter.call_targets | lifter.branch_targets | continuations | startup_entries | worker_entries | prx_entries | post_audio_entries | late_boot_entries | xreg_post_entries | vsh_subsys_entries | avset_entries | video_entries | av_post_entries | hid_sys_entries | vsh_core_entries | vsh_index_entries | vsh_boot2_entries | paf_entries | gcm_entries | paf_ui_entries | paf_text_entries | sysutil_entries | paf_rco_entries | mms_db_entries) - emitted
         entries = [
             (target, end) for target in sorted(refs)
             for start, end in ranges if start < target < end
@@ -751,10 +939,53 @@ def main():
     )
     args.output.mkdir(parents=True, exist_ok=True)
     lifter.write_if_changed(str(args.output / "ppu_recomp.h"), header)
-    lifter.write_if_changed(str(args.output / "ppu_recomp.cpp"), code)
+    hdr_split = header.find("\nvoid func_")
+    header_base = header[:hdr_split] + "\n" if hdr_split != -1 else header
+    lifter.write_if_changed(str(args.output / "ppu_recomp_base.h"), header_base)
+
+    shards_dir = args.output / "shards"
+    shards_dir.mkdir(parents=True, exist_ok=True)
+    first_fn = code.find("\nvoid func_")
+    table_pos = code.find("\n/* Function table */\n")
+    preamble = code[:first_fn].replace('#include "ppu_recomp.h"', '#include "ppu_recomp_base.h"', 1)
+    funcs_blob = code[first_fn + 1:table_pos]
+    table_blob = code[table_pos + 1:]
+
+    buckets = {}
+    func_chunks = re.split(r'(?m)^(?=void func_[0-9A-F]{8}\()', funcs_blob)
+    for chunk in func_chunks:
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        m = re.match(r'void func_([0-9A-F]{8})\(', chunk)
+        if not m:
+            continue
+        bucket = int(m.group(1), 16) >> 18
+        buckets.setdefault(bucket, []).append(chunk)
+
+    manifest = []
+    fn_ref_re = re.compile(r'\bfunc_[0-9A-F]{8}\b')
+    for bucket in sorted(buckets):
+        body = "\n\n".join(buckets[bucket]) + "\n"
+        refs = sorted(set(fn_ref_re.findall(body)))
+        decls = "\n".join(f"void {r}(ppu_context* ctx);" for r in refs)
+        shard_name = f"shard_{bucket:04x}.cpp"
+        shard_src = f"{preamble}\n{decls}\n\n{body}"
+        lifter.write_if_changed(str(shards_dir / shard_name), shard_src)
+        manifest.append(shard_name)
+
+    table_src = f'{code[:first_fn]}\n{table_blob}'
+    lifter.write_if_changed(str(shards_dir / "shard_table.cpp"), table_src)
+    manifest.append("shard_table.cpp")
+    lifter.write_if_changed(str(shards_dir / "manifest.txt"), "\n".join(manifest) + "\n")
+    keep = set(manifest) | {"manifest.txt"}
+    for stale in shards_dir.iterdir():
+        if stale.name not in keep and stale.suffix == ".cpp":
+            stale.unlink()
+
     lifter.write_if_changed(str(args.output / "prx_images.cpp"), prx_images_source(prepared_prx))
     print(f"Read {len(constructors)} constructor descriptors and recovered {len(blocks)} basic blocks.")
-    print(f"Lifted {len(emitted)} VSH functions, with {len(missing)} unresolved branch targets tracked.")
+    print(f"Lifted {len(emitted)} VSH functions into {len(manifest)} shards, with {len(missing)} unresolved branch targets tracked.")
 
 
 if __name__ == "__main__":

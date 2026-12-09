@@ -59,14 +59,35 @@ def main():
         "-std=gnu++20", "-DPPU_NO_INLINE_LOADS", "-DPPU_NO_INLINE_STORES",
         "-I", str(ROOT / "src"), "-I", str(output), "-I", str(sdk / "runtime" / "ppu"),
     ]
-    recomp_src = output / "ppu_recomp.cpp"
-    recomp_hdr = output / "ppu_recomp.h"
-    recomp_obj = objdir / "ppu_recomp.o"
-    if (not recomp_obj.exists()
-            or recomp_obj.stat().st_mtime < recomp_src.stat().st_mtime
-            or recomp_obj.stat().st_mtime < recomp_hdr.stat().st_mtime):
-        subprocess.run([*cxx_common, f"-{args.opt}", "-Wno-parentheses-equality",
-                        "-c", str(recomp_src), "-o", str(recomp_obj)], check=True)
+    from concurrent.futures import ThreadPoolExecutor
+    shards_dir = output / "shards"
+    shard_objdir = objdir / "shards"
+    shard_objdir.mkdir(exist_ok=True)
+    base_hdr = output / "ppu_recomp_base.h"
+    full_hdr = output / "ppu_recomp.h"
+    base_mtime = base_hdr.stat().st_mtime
+    full_mtime = full_hdr.stat().st_mtime
+    shard_names = [line.strip() for line in (shards_dir / "manifest.txt").read_text().splitlines() if line.strip()]
+    shard_objs = []
+    compile_jobs = []
+    for name in shard_names:
+        src = shards_dir / name
+        obj = shard_objdir / (Path(name).stem + ".o")
+        shard_objs.append(str(obj))
+        hdr_mtime = full_mtime if name == "shard_table.cpp" else base_mtime
+        if (not obj.exists()
+                or obj.stat().st_mtime < src.stat().st_mtime
+                or obj.stat().st_mtime < hdr_mtime):
+            compile_jobs.append((src, obj))
+
+    if compile_jobs:
+        print(f"Compiling {len(compile_jobs)}/{len(shard_names)} lifted shards...")
+        def compile_one(job):
+            src, obj = job
+            subprocess.run([*cxx_common, f"-{args.opt}", "-Wno-parentheses-equality",
+                            "-c", str(src), "-o", str(obj)], check=True)
+        with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
+            list(pool.map(compile_one, compile_jobs))
 
     prx_src = output / "prx_images.cpp"
     prx_obj = objdir / "prx_images.o"
@@ -78,7 +99,7 @@ def main():
         *cxx_common, "-O2",
         str(ROOT / "src" / "vsh_aot.cpp"), str(ROOT / "src" / "vsh_prx.cpp"),
         str(ROOT / "src" / "vsh_fs.cpp"),
-        str(recomp_obj), str(prx_obj), *objects,
+        *shard_objs, str(prx_obj), *objects,
         "-o", str(executable),
     ], check=True)
     print(executable)

@@ -565,6 +565,76 @@ extern "C" void lv2_syscall(ppu_context *ctx)
     case 94:
         ctx->gpr[3] = post_semaphore(object, static_cast<int32_t>(ctx->gpr[4]));
         break;
+    case 97: {
+        uint32_t ctrl = 0;
+        for (size_t i = 0; i < active->lv2->light_mutex_count; ++i) {
+            if (active->lv2->light_mutexes[i].id == object) {
+                ctrl = active->lv2->light_mutexes[i].control;
+                break;
+            }
+        }
+        if (!ctrl) {
+            ctx->gpr[3] = UINT32_C(0x80010005);
+            break;
+        }
+        if (guest_read(active->memory, ctrl, 4) == UINT32_C(0xffffffff)) {
+            guest_write(active->memory, ctrl, 4, current->id);
+            ctx->gpr[3] = 0;
+            break;
+        }
+        const bool signaled = wait_on_object(WaitKind::event_queue, object, ctx->gpr[4]);
+        if (signaled) {
+            guest_write(active->memory, ctrl, 4, current->id);
+            ctx->gpr[3] = 0;
+        } else {
+            ctx->gpr[3] = UINT32_C(0x8001000b); /* CELL_ETIMEDOUT */
+        }
+        break;
+    }
+    case 98: {
+        uint32_t ctrl = 0;
+        for (size_t i = 0; i < active->lv2->light_mutex_count; ++i) {
+            if (active->lv2->light_mutexes[i].id == object) {
+                ctrl = active->lv2->light_mutexes[i].control;
+                break;
+            }
+        }
+        if (!ctrl) {
+            ctx->gpr[3] = UINT32_C(0x80010005);
+            break;
+        }
+        if (guest_read(active->memory, ctrl, 4) == UINT32_C(0xffffffff)) {
+            guest_write(active->memory, ctrl, 4, current->id);
+            ctx->gpr[3] = 0;
+        } else {
+            ctx->gpr[3] = UINT32_C(0x8001000a); /* CELL_EBUSY */
+        }
+        break;
+    }
+    case 99: {
+        uint32_t ctrl = 0;
+        for (size_t i = 0; i < active->lv2->light_mutex_count; ++i) {
+            if (active->lv2->light_mutexes[i].id == object) {
+                ctrl = active->lv2->light_mutexes[i].control;
+                break;
+            }
+        }
+        if (!ctrl) {
+            ctx->gpr[3] = UINT32_C(0x80010005);
+            break;
+        }
+        std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> waiters;
+        const auto end = waiters_for(WaitKind::event_queue, object, true, waiters);
+        if (waiters.begin() != end) {
+            (*waiters.begin())->waiting = WaitKind::none;
+            guest_write(active->memory, ctrl, 4, (*waiters.begin())->id);
+            active->changed.notify_all();
+        } else {
+            guest_write(active->memory, ctrl, 4, UINT32_C(0xffffffff));
+        }
+        ctx->gpr[3] = 0;
+        break;
+    }
     case 102:
     case 103:
         ctx->gpr[3] = lock_mutex(lv2_boot_get_mutex(active->lv2, object),

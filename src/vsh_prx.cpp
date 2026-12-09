@@ -79,22 +79,9 @@ uint32_t VshPrxRegistry::read_table(guest_image *memory, uint64_t address, uint3
                 imports->push_back({std::move(symbol), slot,
                                     static_cast<uint32_t>(guest_read(memory, slot, 4)), weak});
             }
-            if (variables) {
-                const auto vnids = guest_read(memory, record + 28, 4);
-                const auto vstubs = guest_read(memory, record + 32, 4);
-                if (!vnids || !vstubs || !guest_span(memory, vnids, variables * 4, false)
-                    || !guest_span(memory, vstubs, variables * 4, false))
-                    return bad_address;
-                for (uint32_t index = 0; index < variables; ++index) {
-                    const auto nid = static_cast<uint32_t>(guest_read(memory, vnids + 4 * index, 4));
-                    const auto slot = static_cast<uint32_t>(guest_read(memory, vstubs + 4 * index, 4));
-                    if (!slot || !guest_span(memory, slot, 4, true))
-                        continue;
-                    Symbol symbol{name, nid, SymbolKind::data};
-                    imports->push_back({std::move(symbol), slot,
-                                        static_cast<uint32_t>(guest_read(memory, slot, 4)), weak});
-                }
-            }
+            // Variable imports (record + 28/+32) use vstub relocation chains patched
+            // statically across .text/.data by tools/vsh_lift.py.
+            (void)variables;
             continue;
         }
         const uint32_t count = functions + variables;
@@ -255,6 +242,8 @@ uint32_t VshPrxRegistry::load_module(guest_image *memory, lv2_boot *lv2, uint64_
         if (found != exports_.end()) {
             guest_write(memory, request.slot, 4, found->second);
             ++linked;
+        } else if (request.weak) {
+            pending_.push_back(request);
         }
     }
 

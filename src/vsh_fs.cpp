@@ -141,6 +141,12 @@ uint32_t VshFs::mount_request(guest_image *memory, const uint64_t args[3])
         std::puts("  Mounted /dev_hdd0");
         return 0;
     }
+    if (path == "/dev_hdd1" && !hdd0_root_.empty()) {
+        std::error_code ec;
+        fs::create_directories(hdd0_root_ / "_hdd1", ec);
+        std::puts("  Mounted /dev_hdd1");
+        return 0;
+    }
     return not_implemented;
 }
 
@@ -148,6 +154,8 @@ uint32_t VshFs::control(guest_image *memory, uint32_t fd, uint32_t operation, ui
                         uint64_t size)
 {
     std::printf("LV2 817 sys_fs_fcntl op 0x%08x\n", static_cast<unsigned>(operation));
+    if ((operation & 0xffffff00u) == 0x80000000u)
+        return 0;
     if (operation != 0xc0000006 || fd != UINT32_MAX)
         return not_implemented;
     if (size != 0x20)
@@ -201,6 +209,7 @@ uint32_t VshFs::resolve_path(const std::string &path, bool allow_missing_leaf,
     const std::string_view mount(path.data(), slash == std::string::npos ? path.size() : slash);
     const fs::path *root = nullptr;
     bool writable = false;
+    fs::path hdd1_tmp;
     if (mount == "/dev_flash" && !flash_root_.empty()) {
         root = &flash_root_;
         writable = false;
@@ -210,8 +219,12 @@ uint32_t VshFs::resolve_path(const std::string &path, bool allow_missing_leaf,
     } else if (mount == "/dev_flash3" && flash3_mounted_) {
         root = &flash3_root_;
         writable = true;
-    } else if (mount == "/dev_hdd0" && hdd0_mounted_) {
+    } else if (mount == "/dev_hdd0" && !hdd0_root_.empty()) {
         root = &hdd0_root_;
+        writable = true;
+    } else if (mount == "/dev_hdd1" && !hdd0_root_.empty()) {
+        hdd1_tmp = hdd0_root_ / "_hdd1";
+        root = &hdd1_tmp;
         writable = true;
     }
     if (!root)

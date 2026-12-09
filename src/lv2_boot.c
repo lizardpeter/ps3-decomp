@@ -811,6 +811,49 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 252:
         puts(" sys_spu_thread_group_disconnect_event_all_threads");
         return 0;
+    case 300: {
+        puts(" sys_vm_memory_map");
+        if (!guest_span(memory, args[5], 4, true))
+            return CELL_EFAULT;
+        const uint32_t vsize = (uint32_t)((args[0] + 0xffff) & ~UINT64_C(0xffff));
+        if (!vsize)
+            return CELL_EINVAL;
+        uint64_t addr = UINT64_C(0x60000000);
+        for (size_t r = 0; r < memory->count && addr + vsize <= UINT64_C(0xb0000000);) {
+            const uint64_t rbase = memory->regions[r].base;
+            const uint64_t rend = rbase + memory->regions[r].size;
+            if (addr < rend && addr + vsize > rbase) {
+                addr = (rend + 0xffff) & ~UINT64_C(0xffff);
+                r = 0;
+            } else {
+                ++r;
+            }
+        }
+        if (addr + vsize > UINT64_C(0xb0000000) || !guest_map(memory, (uint32_t)addr, vsize, true))
+            return CELL_ENOMEM;
+        guest_write(memory, args[5], 4, addr);
+        printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx64 " (vsize=%" PRIu32 ", psize=%" PRIu64 ")\n",
+               args[5], addr, vsize, args[1]);
+        return 0;
+    }
+    case 301:
+        puts(" sys_vm_unmap");
+        guest_unmap(memory, (uint32_t)args[0]);
+        return 0;
+    case 302: case 303: case 304: case 305: case 306:
+    case 307: case 308: case 309: case 310:
+        printf(" sys_vm_%" PRIu64 "\n", number);
+        return 0;
+    case 311:
+        puts(" sys_vm_test");
+        if (args[2] && guest_span(memory, args[2], 8, true))
+            guest_write(memory, args[2], 8, 0);
+        return 0;
+    case 312:
+        puts(" sys_vm_get_statistics");
+        if (args[1] && guest_span(memory, args[1], 48, true))
+            memset(guest_span(memory, args[1], 48, true), 0, 48);
+        return 0;
     case 324:
     case 341:
         puts(" sys_memory_container_create");
@@ -1064,6 +1107,13 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 563:
         puts(" sys_usbd_register_extra_ldd");
         return 0;
+    case 570: case 571: case 572: case 573: case 574: case 575:
+    case 576: case 577: case 578: case 579: case 580: case 581:
+    case 582: case 583: case 584: case 585: case 586: case 587:
+    case 588: case 589: case 590: case 591: case 592: case 593:
+    case 594: case 595: case 596: case 597: case 598: case 599:
+        printf(" sys_bt_%" PRIu64 "\n", number);
+        return 0;
     case 600:
         puts(" sys_storage_open");
         if (args[2] && guest_span(memory, args[2], 4, true))
@@ -1116,6 +1166,11 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         return 0;
     case 633:
         puts(" sys_fsw_connect_event");
+        return 0;
+    case 636: case 637: case 638: case 639:
+    case 640: case 641: case 642: case 643: case 644: case 645:
+    case 646: case 647: case 648: case 649:
+        printf(" sys_fsw_%" PRIu64 " (0x%" PRIx64 ")\n", number, args[0]);
         return 0;
     case 634:
         puts(" sys_fsw_disconnect_event");
@@ -1265,6 +1320,16 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 699:
         printf(" sys_699 (0x%" PRIx64 ", 0x%" PRIx64 ")\n", args[0], args[1]);
         return 0;
+    case 713:
+        printf(" sys_net_bnet_socket (domain=%" PRIu64 ", type=%" PRIu64 ")\n", args[0], args[1]);
+        return 1;
+    case 701: case 702: case 703: case 704: case 705: case 706:
+    case 711: case 712: case 714: case 717: case 718: case 719: case 720:
+        printf(" sys_net_bnet_%" PRIu64 "\n", number);
+        return 0;
+    case 700: case 707: case 708: case 709: case 710: case 715: case 716:
+        printf(" sys_net_bnet_%" PRIu64 " (offline)\n", number);
+        return 0;
     case 721:
         puts(" sys_net_abort");
         return 0;
@@ -1282,6 +1347,18 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         return 0;
     case 726:
         printf(" sys_net_eurus_post_command (cmd=0x%" PRIx64 ")\n", args[0]);
+        return 0;
+    case 815: case 819: case 820: case 821: case 822: case 823:
+    case 831: case 832: case 833: case 834: case 835:
+    case 838: case 839: case 845: case 846: case 847: case 848: case 849:
+        printf(" sys_fs_%" PRIu64 "\n", number);
+        return 0;
+    case 840:
+        puts(" sys_fs_disk_free");
+        if (args[1] && guest_span(memory, args[1], 4, true))
+            guest_write(memory, args[1], 4, 4096);
+        if (args[2] && guest_span(memory, args[2], 8, true))
+            guest_write(memory, args[2], 8, UINT64_C(10485760)); /* 40 GiB free */
         return 0;
     case 862:
         puts(" sys_ss_media_id");
