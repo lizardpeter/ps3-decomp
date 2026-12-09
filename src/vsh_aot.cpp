@@ -64,6 +64,7 @@ struct Dispatch {
     VshPrxRegistry prx{};
     VshFs fs{};
     std::map<uint32_t, std::vector<EventMessage>> event_queues;
+    std::vector<uint8_t> uart_rx_queue;
     std::mutex execution;
     std::condition_variable changed;
     uint64_t next_wait_order{};
@@ -644,6 +645,84 @@ extern "C" void lv2_syscall(ppu_context *ctx)
     case 138:
         ctx->gpr[3] = send_event_port(object, ctx->gpr[4], ctx->gpr[5], ctx->gpr[6]);
         break;
+    case 368: {
+        const uint32_t max_len = static_cast<uint32_t>(ctx->gpr[4]);
+        while (active->uart_rx_queue.empty() && !active->shutting_down) {
+            std::printf("LV2 368 PPU 0x%08" PRIx32 " waiting for UART packet\n", current->id);
+            wait_on_object(WaitKind::event_queue, UINT32_C(0x36800000), 0);
+        }
+        if (active->shutting_down) {
+            ctx->gpr[3] = 0;
+            break;
+        }
+        const uint32_t n = static_cast<uint32_t>(
+            std::min<size_t>(max_len, active->uart_rx_queue.size()));
+        uint8_t *dst = n ? guest_span(active->memory, ctx->gpr[3], n, true) : nullptr;
+        if (n && !dst) {
+            ctx->gpr[3] = UINT32_C(0x8001000d);
+            break;
+        }
+        if (n) {
+            std::memcpy(dst, active->uart_rx_queue.data(), n);
+            active->uart_rx_queue.erase(active->uart_rx_queue.begin(),
+                                        active->uart_rx_queue.begin() + n);
+        }
+        ctx->gpr[3] = n;
+        break;
+    }
+    case 369: {
+        const uint32_t size = static_cast<uint32_t>(ctx->gpr[4]);
+        const uint8_t *buf = size ? guest_span(active->memory, ctx->gpr[3], size, false) : nullptr;
+        if (size && !buf) {
+            ctx->gpr[3] = UINT32_C(0x8001000d);
+            break;
+        }
+        std::printf("0x%08" PRIx64 " LV2 369 sys_uart_send (size %" PRIu32 "):", ctx->cia, size);
+        for (uint32_t i = 0; i < size && i < 32; ++i)
+            std::printf(" %02x", buf[i]);
+        std::putchar('\n');
+        uint32_t off = 0;
+        while (off + 8 <= size && buf[off] == 0x02 && buf[off + 1] == 0x05) {
+            const uint16_t plen = static_cast<uint16_t>((buf[off + 2] << 8) | buf[off + 3]);
+            if (off + 4u + plen > size)
+                break;
+            const uint32_t cmd = (static_cast<uint32_t>(buf[off + 4]) << 24)
+                               | (static_cast<uint32_t>(buf[off + 5]) << 16)
+                               | (static_cast<uint32_t>(buf[off + 6]) << 8)
+                               | static_cast<uint32_t>(buf[off + 7]);
+            const uint32_t reply_cmd = cmd | UINT32_C(0x80000000);
+            if (cmd == UINT32_C(0x000a0002)) {
+                /* AVSET_CMD_GET_HW_CONFIG: 1 HDMI, 1 AV Multi, 1 SPDIF */
+                const uint8_t pkt[20] = {
+                    0x02, 0x05, 0x00, 0x10,
+                    0x80, 0x0a, 0x00, 0x02,
+                    0x00, 0x00, 0x00, 0x00,
+                    0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01,
+                };
+                active->uart_rx_queue.insert(active->uart_rx_queue.end(), pkt, pkt + sizeof(pkt));
+            } else {
+                const uint8_t pkt[12] = {
+                    0x02, 0x05, 0x00, 0x08,
+                    static_cast<uint8_t>(reply_cmd >> 24),
+                    static_cast<uint8_t>(reply_cmd >> 16),
+                    static_cast<uint8_t>(reply_cmd >> 8),
+                    static_cast<uint8_t>(reply_cmd),
+                    0x00, 0x00, 0x00, 0x00,
+                };
+                active->uart_rx_queue.insert(active->uart_rx_queue.end(), pkt, pkt + sizeof(pkt));
+            }
+            off += 4u + plen;
+        }
+        if (!active->uart_rx_queue.empty()) {
+            std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> waiters;
+            const auto end = waiters_for(WaitKind::event_queue, UINT32_C(0x36800000), true, waiters);
+            for (auto it = waiters.begin(); it != end; ++it)
+                (*it)->waiting = WaitKind::none;
+            active->changed.notify_all();
+        }
+        ctx->gpr[3] = size;
+        break;
+    }
     case 540:
         std::printf("LV2 540 PPU 0x%08" PRIx32 " waiting for USB events (handle 0x%08" PRIx32 ")\n",
                     current->id, object);

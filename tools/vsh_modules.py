@@ -79,13 +79,15 @@ def boot_utility_layout(module, data, base):
     if not 0 <= export_start < export_end <= import_start <= import_end <= len(data):
         raise ValueError("invalid boot utility table ranges")
     stride, attributes = data[export_start], struct.unpack_from(">H", data, export_start + 4)[0]
-    if stride != 0x1c or attributes != 0x8000:
-        raise ValueError("unexpected boot utility lifecycle library")
     _, _, exports, _ = module.parse_modinfo(data, base)
     text_address, text_size = module.text_extent()
+    syslib = exports.get("!syslib", {})
     lifecycle = {}
     for role, nid in (("start", "0xBC9A0086"), ("stop", "0xAB779874")):
-        descriptor = int(exports["!syslib"][nid], 16)
+        if nid not in syslib:
+            lifecycle[role] = {"descriptor": "0x0", "entry": "0x0", "toc": "0x0"}
+            continue
+        descriptor = int(syslib[nid], 16)
         offset = descriptor - base
         if offset < 0 or offset + 8 > len(data):
             raise ValueError(f"invalid boot utility {role} descriptor")
@@ -94,7 +96,8 @@ def boot_utility_layout(module, data, base):
                 or entry_toc != base + toc):
             raise ValueError(f"invalid boot utility {role} entry or TOC")
         lifecycle[role] = {"descriptor": hex(descriptor), "entry": hex(code), "toc": hex(entry_toc)}
-    export_start += stride
+    if stride == 0x1c and attributes == 0x8000:
+        export_start += stride
     return (base + export_start, export_end - export_start,
             base + import_start, import_end - import_start, lifecycle)
 

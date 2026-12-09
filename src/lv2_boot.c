@@ -335,8 +335,8 @@ static uint32_t event_port_connect(struct lv2_boot *lv2, uint32_t port_id, uint6
 
 /* The startup host models a 224 MiB user-memory pool. */
 enum {
-    memory_pool_size = 0x0e000000,
-    memory_address_limit = 0x1e000000,
+    memory_pool_size = 0x10000000,
+    memory_address_limit = 0x20000000,
     memory_container_id_base = 0x3f000000,
     first_worker_id = LV2_BOOT_MAIN_PPU_ID + 1,
 };
@@ -583,6 +583,22 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         guest_write(memory, args[1], 4, (uint32_t)prio);
         return 0;
     }
+    case 55: {
+        char name[28] = {0};
+        if (args[1]) {
+            for (size_t i = 0; i + 1 < sizeof(name); ++i) {
+                const uint8_t *ch = guest_span(memory, args[1] + i, 1, false);
+                if (!ch || !*ch)
+                    break;
+                name[i] = (char)*ch;
+            }
+        }
+        printf(" sys_ppu_thread_rename (0x%08" PRIx64 ", \"%s\")\n", args[0], name);
+        return 0;
+    }
+    case 56:
+        puts(" sys_ppu_thread_recover_page_fault");
+        return 0;
     case 82:
         puts(" sys_event_flag_create");
         return event_flag_create(lv2, memory, args);
@@ -595,9 +611,15 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 95:
         puts(" _sys_lwmutex_create");
         return light_mutex_create(lv2, memory, args);
+    case 96:
+        puts(" _sys_lwmutex_destroy");
+        return 0;
     case 100:
         puts(" sys_mutex_create");
         return mutex_create(lv2, memory, args[0], args[1]);
+    case 101:
+        puts(" sys_mutex_destroy");
+        return 0;
     case 102:
         puts(" sys_mutex_lock");
         return lv2_boot_change_mutex(lv2_boot_get_mutex(lv2, (uint32_t)args[0]), LV2_BOOT_MAIN_PPU_ID, true);
@@ -607,6 +629,9 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 105:
         puts(" sys_cond_create");
         return condition_create(lv2, memory, args[0], (uint32_t)args[1], args[2]);
+    case 106:
+        puts(" sys_cond_destroy");
+        return 0;
     case 111: {
         puts(" _sys_lwcond_create");
         if (!guest_span(memory, args[0], 4, true))
@@ -651,9 +676,15 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 134:
         puts(" sys_event_port_create");
         return event_port_create(lv2, memory, args[0], (uint32_t)args[1], args[2]);
+    case 135:
+        puts(" sys_event_port_destroy");
+        return 0;
     case 136:
         puts(" sys_event_port_connect_local");
         return event_port_connect(lv2, (uint32_t)args[0], (uint32_t)args[1], false);
+    case 137:
+        puts(" sys_event_port_disconnect");
+        return 0;
     case 139: {
         puts(" sys_event_flag_get");
         struct lv2_event_flag *flag = lv2_boot_get_event_flag(lv2, (uint32_t)args[0]);
@@ -672,6 +703,13 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         return 0;
     case 142:
         puts(" sys_timer_sleep");
+        return 0;
+    case 143:
+        printf(" sys_time_set_timezone (tz=%" PRId64 ", dst=%" PRId64 ")\n",
+               (int64_t)args[0], (int64_t)args[1]);
+        return 0;
+    case 144:
+        puts(" sys_time_set_current_time");
         return 0;
     case 145:
         puts(" sys_time_get_current_time");
@@ -905,11 +943,56 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
             return CELL_ESRCH;
         return memory_allocate(lv2, memory, args[0], args[2], args[3], container);
     }
+    case 351:
+        puts(" sys_memory_get_page_attribute");
+        if (!guest_span(memory, args[0], 1, false))
+            return CELL_EINVAL;
+        if (args[1]) {
+            if (!guest_span(memory, args[1], 24, true))
+                return CELL_EFAULT;
+            guest_write(memory, args[1] + 0,  8, UINT64_C(0x40000));
+            guest_write(memory, args[1] + 8,  8, UINT64_C(0x0000000f00000000));
+            guest_write(memory, args[1] + 16, 4, UINT32_C(0x100000));
+            guest_write(memory, args[1] + 20, 4, 0);
+        }
+        return 0;
+    case 367:
+        puts(" sys_uart_initialize");
+        return 0;
+    case 368:
+        puts(" sys_uart_receive");
+        return 0;
+    case 369: {
+        printf(" sys_uart_send (size %" PRIu64 ", mode %" PRIu64 "):", args[1], args[2]);
+        const uint32_t size = (uint32_t)args[1];
+        const uint8_t *buf = size ? guest_span(memory, args[0], size, false) : NULL;
+        for (uint32_t i = 0; buf && i < size && i < 32; ++i)
+            printf(" %02x", buf[i]);
+        putchar('\n');
+        return size;
+    }
+    case 375: case 376: case 377: case 378:
+    case 381: case 384: case 385: case 386:
+        printf(" sys_sm_%" PRIu64 " (0x%" PRIx64 ")\n", number, args[0]);
+        return 0;
+    case 379:
+        puts(" sys_sm_get_platform_info");
+        if (args[0] && guest_span(memory, args[0], 24, true)) {
+            memset(guest_span(memory, args[0], 24, true), 0, 24);
+            /* Retail 4.93 platform info */
+            guest_write(memory, args[0], 4, UINT32_C(0x04930000));
+        }
+        return 0;
     case 380:
         puts(" sys_sm_get_params (standalone defaults)");
         return system_manager_get_params(memory, args);
     case 382:
         puts(" sys_sm_initialize");
+        return 0;
+    case 383:
+        puts(" sys_sm_get_temperature");
+        if (args[1] && guest_span(memory, args[1], 4, true))
+            guest_write(memory, args[1], 4, 45);
         return 0;
     case 398: {
         puts(" sys_console_write");
@@ -1015,6 +1098,39 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 613:
         puts(" sys_storage_set_medium_polling_interval");
         return 0;
+    case 621:
+        printf(" sys_gamepad_ycon_if (pkt=0x%" PRIx64 ")\n", args[0]);
+        return 0;
+    case 630:
+        puts(" sys_gpio_set");
+        return 0;
+    case 631:
+        puts(" sys_gpio_get");
+        if (args[1] && guest_span(memory, args[1], 8, true))
+            guest_write(memory, args[1], 8, 0);
+        return 0;
+    case 633:
+        puts(" sys_fsw_connect_event");
+        return 0;
+    case 634:
+        puts(" sys_fsw_disconnect_event");
+        return 0;
+    case 119:
+        printf(" sys_119 (0x%" PRIx64 ")\n", args[0]);
+        return 0;
+    case 500: case 501: case 502: case 503: case 504:
+    case 505: case 506: case 507: case 508: case 509:
+    case 510: case 511: case 512: case 513: case 514:
+        printf(" sys_hid_manager_%" PRIu64 "\n", number);
+        return 0;
+    case 561:
+        puts(" sys_av_561");
+        if (args[0] && guest_span(memory, args[0], 4, true))
+            guest_write(memory, args[0], 4, 1);
+        return 0;
+    case 635:
+        printf(" sys_btsetting_if (cmd %" PRIu64 ")\n", args[0]);
+        return 0;
     case 650:
         puts(" sys_rsxaudio_initialize");
         if (!guest_span(memory, args[0], 4, true))
@@ -1028,7 +1144,7 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         puts(" sys_rsxaudio_import_shared_memory");
         if (!guest_span(memory, args[1], 8, true))
             return CELL_EFAULT;
-        const uint32_t addr = UINT32_C(0xc0000000);
+        const uint32_t addr = UINT32_C(0xbe000000);
         if (!guest_span(memory, addr, 0x100000, true) && !guest_map(memory, addr, 0x100000, true))
             return CELL_ENOMEM;
         guest_write(memory, args[1], 8, addr);
@@ -1057,6 +1173,151 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         puts(" sys_rsxaudio_get_dma_param");
         if (args[2] && guest_span(memory, args[2], 8, true))
             guest_write(memory, args[2], 8, 0);
+        return 0;
+    case 666:
+        puts(" sys_rsx_device_open");
+        return 0;
+    case 667:
+        puts(" sys_rsx_device_close");
+        return 0;
+    case 668: {
+        const uint32_t size = (uint32_t)args[2] ? (uint32_t)args[2] : UINT32_C(0x0f900000);
+        const uint32_t base = UINT32_C(0xc0000000);
+        printf(" sys_rsx_memory_allocate (size 0x%" PRIx32 ")\n", size);
+        if (!guest_span(memory, args[0], 4, true) || !guest_span(memory, args[1], 8, true))
+            return CELL_EFAULT;
+        if (!guest_span(memory, base, size, true) && !guest_map(memory, base, size, true))
+            return CELL_ENOMEM;
+        guest_write(memory, args[0], 4, UINT32_C(0x5a5a5a5b));
+        guest_write(memory, args[1], 8, base);
+        printf("  handle=0x5a5a5a5b addr=0x%08" PRIx32 "\n", base);
+        return 0;
+    }
+    case 669:
+        puts(" sys_rsx_memory_free");
+        return 0;
+    case 670: {
+        puts(" sys_rsx_context_allocate");
+        if (!guest_span(memory, args[0], 4, true) || !guest_span(memory, args[1], 8, true) ||
+            !guest_span(memory, args[2], 8, true) || !guest_span(memory, args[3], 8, true))
+            return CELL_EFAULT;
+        const uint32_t dma_ctrl = UINT32_C(0x40100000);
+        const uint32_t drv_info = UINT32_C(0x40200000);
+        const uint32_t reports  = UINT32_C(0x40300000);
+        if ((!guest_span(memory, dma_ctrl, 0x10000, true) && !guest_map(memory, dma_ctrl, 0x10000, true)) ||
+            (!guest_span(memory, drv_info, 0x10000, true) && !guest_map(memory, drv_info, 0x10000, true)) ||
+            (!guest_span(memory, reports,  0x10000, true) && !guest_map(memory, reports,  0x10000, true)))
+            return CELL_ENOMEM;
+        /* Initialize RSX DMA control (put=0, get=0, ref=0xffffffff) and DriverInfo */
+        guest_write(memory, dma_ctrl + 0x48, 4, UINT32_C(0xffffffff));
+        guest_write(memory, drv_info + 0x00, 4, UINT32_C(0x00000211)); /* version_driver */
+        guest_write(memory, drv_info + 0x04, 4, UINT32_C(0x0000005c)); /* version_gpu */
+        guest_write(memory, drv_info + 0x08, 4, UINT32_C(0x0fe00000)); /* memory_size */
+        guest_write(memory, drv_info + 0x0c, 4, UINT32_C(0x00000001)); /* hardware_channel */
+        guest_write(memory, drv_info + 0x10, 4, UINT32_C(500000000));  /* nvcore_frequency */
+        guest_write(memory, drv_info + 0x14, 4, UINT32_C(650000000));  /* memory_frequency */
+        guest_write(memory, drv_info + 0x20, 4, UINT32_C(0x00001000)); /* reportsNotifyOffset */
+        guest_write(memory, drv_info + 0x24, 4, UINT32_C(0x00000000)); /* reportsOffset */
+        guest_write(memory, drv_info + 0x28, 4, UINT32_C(0x00001400)); /* reportsReportOffset */
+        guest_write(memory, drv_info + 0x3c, 4, (uint32_t)args[5]);    /* systemModeFlags */
+        guest_write(memory, args[0], 4, UINT32_C(0x55555555));
+        guest_write(memory, args[1], 8, dma_ctrl);
+        guest_write(memory, args[2], 8, drv_info);
+        guest_write(memory, args[3], 8, reports);
+        return 0;
+    }
+    case 671:
+        puts(" sys_rsx_context_free");
+        return 0;
+    case 672:
+        printf(" sys_rsx_context_iomap (io=0x%" PRIx64 ", ea=0x%" PRIx64 ", size=0x%" PRIx64 ")\n",
+               args[1], args[2], args[3]);
+        return 0;
+    case 673:
+        puts(" sys_rsx_context_iounmap");
+        return 0;
+    case 674:
+        printf(" sys_rsx_context_attribute (pkg=0x%" PRIx64 ", a3=0x%" PRIx64 ", a4=0x%" PRIx64 ")\n",
+               args[1], args[2], args[3]);
+        return 0;
+    case 675: {
+        puts(" sys_rsx_device_map");
+        if (!guest_span(memory, args[0], 8, true))
+            return CELL_EFAULT;
+        const uint32_t addr = UINT32_C(0x40000000);
+        if (!guest_span(memory, addr, 0x10000, true) && !guest_map(memory, addr, 0x10000, true))
+            return CELL_ENOMEM;
+        guest_write(memory, args[0], 8, addr);
+        return 0;
+    }
+    case 676:
+        puts(" sys_rsx_device_unmap");
+        return 0;
+    case 677:
+        printf(" sys_rsx_attribute (pkg=0x%" PRIx64 ", a2=0x%" PRIx64 ", a3=0x%" PRIx64 ")\n",
+               args[0], args[1], args[2]);
+        return 0;
+    case 721:
+        puts(" sys_net_abort");
+        return 0;
+    case 722:
+        printf(" sys_net_infoctl (cmd=%" PRIu64 ", arg=0x%" PRIx64 ")\n", args[0], args[1]);
+        return 0;
+    case 723:
+        printf(" sys_net_control (if=0x%" PRIx64 ", code=0x%" PRIx64 ")\n", args[0], args[1]);
+        return 0;
+    case 724:
+        printf(" sys_net_bnet_ioctl (s=%" PRIu64 ", req=0x%" PRIx64 ")\n", args[0], args[1]);
+        return 0;
+    case 725:
+        printf(" sys_net_bnet_sysctl\n");
+        return 0;
+    case 726:
+        printf(" sys_net_eurus_post_command (cmd=0x%" PRIx64 ")\n", args[0]);
+        return 0;
+    case 862:
+        puts(" sys_ss_media_id");
+        return 0;
+    case 863:
+        printf(" sys_ss_update_manager (pkg=0x%" PRIx64 ")\n", args[0]);
+        return 0;
+    case 864:
+        puts(" sys_ss_storage_ext");
+        return 0;
+    case 865: {
+        puts(" sys_ss_random_number_generator");
+        const uint32_t size = (uint32_t)args[2];
+        uint8_t *buf = size ? guest_span(memory, args[1], size, true) : NULL;
+        if (size && !buf)
+            return CELL_EFAULT;
+        for (uint32_t i = 0; i < size; ++i)
+            buf[i] = (uint8_t)(0xa5u ^ (i * 37u + 13u));
+        return 0;
+    }
+    case 866:
+        puts(" sys_ss_secure_rtc");
+        if (args[1] && guest_span(memory, args[1], 8, true))
+            guest_write(memory, args[1], 8, UINT64_C(1767225600));
+        return 0;
+    case 867: {
+        printf(" sys_ss_appliance_info_manager (0x%" PRIx64 ")\n", args[0]);
+        if (args[0] == 0x19004) {
+            if (!guest_span(memory, args[1], 8, true))
+                return CELL_EFAULT;
+            guest_write(memory, args[1], 8, UINT64_C(0x0001008400090001));
+            return 0;
+        }
+        if (args[0] == 0x19002 || args[0] == 0x19003 || args[0] == 0x19005) {
+            if (!guest_span(memory, args[1], 16, true))
+                return CELL_EFAULT;
+            guest_write(memory, args[1], 8, UINT64_C(0x0000000100840009));
+            guest_write(memory, args[1] + 8, 8, UINT64_C(0x1000000000000001));
+            return 0;
+        }
+        return 0;
+    }
+    case 868:
+        puts(" sys_ss_individual_info_manager");
         return 0;
     case 870:
         puts(" sys_ss_get_console_id");

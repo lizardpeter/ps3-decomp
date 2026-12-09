@@ -78,7 +78,10 @@ KNOWN_PRX = {
                            BOOT_UTILITY[1], BOOT_UTILITY_SHA256, 15000),
     "sys_audio.elf": ("sys_audio", "/dev_flash/sys/internal/sys_audio.sprx",
                       0x08900000, "5ba5d0a05c98b5a000933705d2edd8c3b3dc5fec38a88c1fe11f907986a1e653",
-                      45000),
+                      95000),
+    "libsre.elf": ("libsre", "/dev_flash/sys/external/libsre.sprx",
+                   0x08a00000, "9e7ee6edc99b1d372686cf927b883b18f19ed4d32d1faf35e214cca4ae0737b6",
+                   60000),
     "vshmain_ext.elf": ("vshmain_ext", "/dev_flash/vsh/module/vshmain_ext.sprx",
                         0x08600000, None, 10000),
     "vshmain_util.elf": ("vshmain_util", "/dev_flash/vsh/module/vshmain_util.sprx",
@@ -158,8 +161,10 @@ def prepare_prx_module(image, vsh, path, prx_type, providers):
     _, _, module_exports, module_imports = module.parse_modinfo(data, base)
     image.add_module(module, base, data)
     entries = {
-        int(layout[4]["start"]["entry"], 16),
-        int(layout[4]["stop"]["entry"], 16),
+        addr for addr in (
+            int(layout[4]["start"]["entry"], 16),
+            int(layout[4]["stop"]["entry"], 16),
+        ) if addr
     }
     if name == "libfs_utility2":
         entries.update(
@@ -176,6 +181,16 @@ def prepare_prx_module(image, vsh, path, prx_type, providers):
                 break
             code, _ = struct.unpack_from(">II", data, descriptor - base)
             entries.add(code)
+        text_start, text_size = module.text_extent()
+        for off in range(0, len(data) - 7, 4):
+            code, fn_toc = struct.unpack_from(">II", data, off)
+            if fn_toc == toc and base + text_start <= code < base + text_start + text_size and code % 4 == 0:
+                entries.add(code)
+        entries.update(
+            image.u32s(int(descriptor, 16), 1)[0]
+            for library in module_exports.values()
+            for descriptor in library.values()
+        )
         entries.update((
             0x089009d4, 0x089009e0, 0x089009f4, 0x08900a08, 0x08900a64,
             0x08900ac8, 0x08900b18, 0x08900c14, 0x08900c1c, 0x08900d64,
@@ -186,6 +201,18 @@ def prepare_prx_module(image, vsh, path, prx_type, providers):
             0x08918dac, 0x0891e6d0, 0x089244ac, 0x089298c0, 0x08929920,
             0x0892d580, 0x0893ca70, 0x08952b04, 0x089561c0,
         ))
+    elif name != "libfs_utility2":
+        toc = base + struct.unpack_from(">I", module.data, module.modinfo_off + 0x20)[0]
+        text_start, text_size = module.text_extent()
+        for off in range(0, len(data) - 7, 4):
+            code, fn_toc = struct.unpack_from(">II", data, off)
+            if fn_toc == toc and base + text_start <= code < base + text_start + text_size and code % 4 == 0:
+                entries.add(code)
+        entries.update(
+            image.u32s(int(descriptor, 16), 1)[0]
+            for library in module_exports.values()
+            for descriptor in library.values()
+        )
     for library, nids in module_imports.items():
         for nid in nids:
             provider = providers.get((library, int(nid, 16)))
@@ -209,6 +236,36 @@ def branch_successors(address, word):
         conditional = (word >> 21) & 0x14 != 0x14
         return None, bool(link or conditional), True
     return None, True, False
+
+
+def jtable_targets(image, bctr_addr):
+    if bctr_addr < 8:
+        return []
+    prev, = image.u32s(bctr_addr - 4, 1)
+    if prev != 0x7c0903a6:  # mtctr r0
+        return []
+    base = bctr_addr + 4
+    if not any(start <= base and base + 4 <= end for start, end in image.executable_sections):
+        return []
+    first_rel, = struct.unpack(">i", image.read(base, 4))
+    if not (4 <= first_rel <= 0x1000) or first_rel % 4:
+        return []
+    min_t = base + first_rel
+    targets = set()
+    off = 0
+    while base + off < min_t:
+        if not any(start <= base + off and base + off + 4 <= end
+                   for start, end in image.executable_sections):
+            return []
+        rel, = struct.unpack(">i", image.read(base + off, 4))
+        t = base + rel
+        if not (base < t < base + 0x10000) or t % 4:
+            break
+        if t < min_t:
+            min_t = t
+        targets.add(t)
+        off += 4
+    return sorted(targets)
 
 
 def discover_blocks(image, fixed_ranges, seeds, instruction_limit, walk_fixed=False):
@@ -240,6 +297,10 @@ def discover_blocks(image, fixed_ranges, seeds, instruction_limit, walk_fixed=Fa
         if target is not None:
             leaders.add(target)
             pending.append(target)
+        elif walk_fixed and word == 0x4e800420:  # bctr
+            for jt in jtable_targets(image, address):
+                leaders.add(jt)
+                pending.append(jt)
 
     blocks = []
     for address in sorted(discovered):
@@ -425,8 +486,144 @@ def main():
             and branch_successors(e - 4, vsh.u32s(e - 4, 1)[0])[1]
         })
         ranges = sorted([*ranges, *discover_blocks(vsh, ranges, xreg_cont, 30000, walk_fixed=True)])
+        xreg_post_entries = {
+            0x51F260, 0x51F4F0, 0x51F7B8, 0x51FA48, 0x51FD30,
+            0x52002C, 0x520328, 0x5206F4, 0x52096C, 0x520D98,
+            0x0A81DC,
+            0x0A219C, 0x0A21AC, 0x0A22B4, 0x0A22DC, 0x0A2344, 0x0A24F0, 0x0A2510,
+            0x0A2550, 0x0A25B4, 0x0A25E0, 0x0A260C, 0x0A26B0, 0x0A2718, 0x0A2864,
+            0x0A2910, 0x0A29F4, 0x0A2CCC, 0x0A2CD4, 0x0A2D3C, 0x0A2D7C, 0x0A2EC0,
+            0x0A2FB4,
+            0x0B0DB4, 0x0B0E30, 0x0B0E4C, 0x0B0E54, 0x0B0E7C, 0x0B0F1C, 0x0B0F2C,
+            0x0B0F40, 0x0B0F54,
+            0x0BBD88, 0x0BBD90, 0x0BBD98, 0x0BBDAC, 0x0BBDB4,
+        }
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(xreg_post_entries), 45000, walk_fixed=True)])
+        covered = {a for s, e in ranges for a in range(s, e, 4)}
+        libc_cont = sorted({
+            e for s, e in ranges if 0x090000 <= s < 0x0d0000
+            and e not in covered
+            and branch_successors(e - 4, vsh.u32s(e - 4, 1)[0])[1]
+        })
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, libc_cont, 30000, walk_fixed=True)])
+        covered = {a for s, e in ranges for a in range(s, e, 4)}
+        vsh_main_cont = sorted({0x0183AC} | {
+            e for s, e in ranges if 0x010000 <= s < 0x040000
+            and e not in covered
+            and branch_successors(e - 4, vsh.u32s(e - 4, 1)[0])[1]
+        })
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, vsh_main_cont, 35000, walk_fixed=True)])
+        vsh_subsys_entries = {
+            0x44C028, 0x44C0A0, 0x44C10C, 0x44C118, 0x44C140, 0x44C168, 0x44C190,
+            0x44C1B8, 0x44C1E4, 0x44CB48, 0x44CB78, 0x44CB98, 0x44CBD8, 0x44CC08,
+            0x44CC38, 0x44CC58, 0x44CC98, 0x44CCC8, 0x44CCF8, 0x44CD18, 0x44CD58,
+            0x47D40C, 0x47D414, 0x47D41C, 0x47D424, 0x47D42C, 0x47D434, 0x47D43C,
+            0x47D444, 0x47D44C, 0x47D454, 0x47D45C, 0x47D464, 0x47D46C, 0x47D474,
+            0x47D47C, 0x544B30, 0x48F140, 0x48ED8C,
+            0x0AA008, 0x0AA0B8, 0x0AA148, 0x0AA1B8, 0x0AA2C8, 0x0AA344, 0x0AA380,
+            0x0AA40C, 0x0AA49C, 0x0AA510, 0x0AA580, 0x0AA5F8, 0x0AA668, 0x0AA6C4,
+        }
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(vsh_subsys_entries), 40000, walk_fixed=True)])
+        avset_entries = set()
+        for _, seg_data in vsh.segments:
+            for off in range(0, len(seg_data) - 7, 4):
+                code, toc = struct.unpack_from(">II", seg_data, off)
+                if toc == 0x6f5558 and 0x5DA000 <= code < 0x5E8000 and code % 4 == 0:
+                    avset_entries.add(code)
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(avset_entries), 60000, walk_fixed=True)])
+        video_entries = set()
+        for _, seg_data in vsh.segments:
+            for off in range(0, len(seg_data) - 7, 4):
+                code, toc = struct.unpack_from(">II", seg_data, off)
+                if toc == 0x6f5558 and 0x5D0000 <= code < 0x5DA000 and code % 4 == 0:
+                    video_entries.add(code)
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(video_entries), 50000, walk_fixed=True)])
+        av_post_entries = set()
+        for _, seg_data in vsh.segments:
+            for off in range(0, len(seg_data) - 7, 4):
+                code, toc = struct.unpack_from(">II", seg_data, off)
+                if toc == 0x6f5558 and 0x470000 <= code < 0x490000 and code % 4 == 0:
+                    av_post_entries.add(code)
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(av_post_entries), 120000, walk_fixed=True)])
+        hid_sys_entries = set()
+        for _, seg_data in vsh.segments:
+            for off in range(0, len(seg_data) - 7, 4):
+                code, toc = struct.unpack_from(">II", seg_data, off)
+                if toc == 0x6f5558 and 0x450000 <= code < 0x470000 and code % 4 == 0:
+                    hid_sys_entries.add(code)
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(hid_sys_entries), 180000, walk_fixed=True)])
+        vsh_core_entries = set()
+        for _, seg_data in vsh.segments:
+            for off in range(0, len(seg_data) - 7, 4):
+                code, toc = struct.unpack_from(">II", seg_data, off)
+                if toc == 0x6f5558 and 0x440000 <= code < 0x450000 and code % 4 == 0:
+                    vsh_core_entries.add(code)
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(vsh_core_entries), 120000, walk_fixed=True)])
+        vsh_index_entries = set()
+        for _, seg_data in vsh.segments:
+            for off in range(0, len(seg_data) - 7, 4):
+                code, toc = struct.unpack_from(">II", seg_data, off)
+                if toc == 0x6f5558 and 0x0c0000 <= code < 0x100000 and code % 4 == 0:
+                    vsh_index_entries.add(code)
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(vsh_index_entries), 160000, walk_fixed=True)])
+        vsh_boot2_entries = set()
+        for _, seg_data in vsh.segments:
+            for off in range(0, len(seg_data) - 7, 4):
+                code, toc = struct.unpack_from(">II", seg_data, off)
+                if toc == 0x6f5558 and 0x080000 <= code < 0x0c0000 and code % 4 == 0:
+                    vsh_boot2_entries.add(code)
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(vsh_boot2_entries), 120000, walk_fixed=True)])
+        paf_entries = set()
+        for _, seg_data in vsh.segments:
+            for off in range(0, len(seg_data) - 7, 4):
+                code, toc = struct.unpack_from(">II", seg_data, off)
+                if toc == 0x6f5558 and 0x400000 <= code < 0x440000 and code % 4 == 0:
+                    paf_entries.add(code)
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(paf_entries), 200000, walk_fixed=True)])
+        gcm_entries = set()
+        for _, seg_data in vsh.segments:
+            for off in range(0, len(seg_data) - 7, 4):
+                code, toc = struct.unpack_from(">II", seg_data, off)
+                if toc == 0x6f5558 and 0x030000 <= code < 0x080000 and code % 4 == 0:
+                    gcm_entries.add(code)
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(gcm_entries), 160000, walk_fixed=True)])
+        paf_ui_entries = set()
+        for _, seg_data in vsh.segments:
+            for off in range(0, len(seg_data) - 7, 4):
+                code, toc = struct.unpack_from(">II", seg_data, off)
+                if toc == 0x6f5558 and 0x180000 <= code < 0x1c0000 and code % 4 == 0:
+                    paf_ui_entries.add(code)
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(paf_ui_entries), 160000, walk_fixed=True)])
+        paf_text_entries = set()
+        for _, seg_data in vsh.segments:
+            for off in range(0, len(seg_data) - 7, 4):
+                code, toc = struct.unpack_from(">II", seg_data, off)
+                if toc == 0x6f5558 and 0x380000 <= code < 0x3a0000 and code % 4 == 0:
+                    paf_text_entries.add(code)
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(paf_text_entries), 120000, walk_fixed=True)])
+        covered = {a for s, e in ranges for a in range(s, e, 4)}
+        all_cont = sorted({
+            e for s, e in ranges if s < 0x650000
+            and e not in covered
+            and any(es <= e and e + 4 <= ee for es, ee in vsh.executable_sections)
+            and branch_successors(e - 4, vsh.u32s(e - 4, 1)[0])[1]
+        })
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, all_cont, 40000, walk_fixed=True)])
     else:
         late_boot_entries = set()
+        xreg_post_entries = set()
+        vsh_subsys_entries = set()
+        avset_entries = set()
+        video_entries = set()
+        av_post_entries = set()
+        hid_sys_entries = set()
+        vsh_core_entries = set()
+        vsh_index_entries = set()
+        vsh_boot2_entries = set()
+        paf_entries = set()
+        gcm_entries = set()
+        paf_ui_entries = set()
+        paf_text_entries = set()
     lifter = CheckedLifter()
     lifter.function_entries = {start for start, _ in ranges}
     instructions = [
@@ -449,7 +646,7 @@ def main():
         continuations = {
             function.fallthrough_to for function in lifter.functions if function.fallthrough_to
         }
-        refs = (lifter.call_targets | lifter.branch_targets | continuations | startup_entries | worker_entries | prx_entries | post_audio_entries | late_boot_entries) - emitted
+        refs = (lifter.call_targets | lifter.branch_targets | continuations | startup_entries | worker_entries | prx_entries | post_audio_entries | late_boot_entries | xreg_post_entries | vsh_subsys_entries | avset_entries | video_entries | av_post_entries | hid_sys_entries | vsh_core_entries | vsh_index_entries | vsh_boot2_entries | paf_entries | gcm_entries | paf_ui_entries | paf_text_entries) - emitted
         entries = [
             (target, end) for target in sorted(refs)
             for start, end in ranges if start < target < end
