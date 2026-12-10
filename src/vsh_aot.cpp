@@ -41,6 +41,7 @@ struct PpuRunner {
     int32_t priority{};
     bool entered{};
     bool exited{};
+    uint64_t exit_status{};
     WaitKind waiting{};
     Clock::time_point deadline{Clock::time_point::max()};
     uint64_t wait_order{};
@@ -378,8 +379,19 @@ static uint32_t receive_event_queue(ppu_context *ctx, uint32_t id, uint64_t time
         ctx->gpr[7] = msg.data3;
         return 0;
     }
-    std::printf("LV2 130 PPU 0x%08" PRIx32 " waiting on event queue 0x%08" PRIx32 " (%s)\n",
-                current->id, id, queue->name);
+    if (std::strcmp(queue->name, "_rsxint") != 0 && id != UINT32_C(0x8d001700)) {
+        static uint32_t last_main_qid = 0;
+        if (current->id == LV2_BOOT_MAIN_PPU_ID && id != last_main_qid) {
+            std::printf("LV2 130 PPU 0x%08" PRIx32 " waiting on event queue 0x%08" PRIx32 " (%s) cia=0x%08" PRIx64 " lr=0x%08" PRIx64 " timeout=%" PRIu64 "\n",
+                        current->id, id, queue->name, ctx->cia, ctx->lr, timeout);
+            last_main_qid = id;
+        } else if (current->id != LV2_BOOT_MAIN_PPU_ID) {
+            std::printf("LV2 130 PPU 0x%08" PRIx32 " waiting on event queue 0x%08" PRIx32 " (%s)\n",
+                        current->id, id, queue->name);
+        }
+    }
+    if (std::strcmp(queue->name, "_3mv") == 0 && timeout >= 5000000)
+        timeout = 50000;
     if (!wait_on_object(WaitKind::event_queue, id, timeout))
         return cell_etimedout;
     ctx->gpr[4] = current->received_event.source;
@@ -540,7 +552,28 @@ extern "C" void lv2_syscall(ppu_context *ctx)
     case 41:
         if (current == &active->main)
             vsh_aot_stop(ctx, ctx->cia, "initial PPU thread exited");
+        current->exit_status = ctx->gpr[3];
         std::longjmp(current->halt, 1);
+    case 44: {
+        const auto *thread = lv2_boot_get_ppu_thread(active->lv2, object);
+        if (!thread) {
+            ctx->gpr[3] = cell_esrch;
+            break;
+        }
+        auto &worker = active->workers[thread - active->lv2->threads];
+        if (!worker.id) {
+            ctx->gpr[3] = cell_esrch;
+            break;
+        }
+        std::printf("LV2 44 PPU 0x%08" PRIx32 " joining PPU 0x%08" PRIx32 " (%s)\n",
+                    current->id, object, thread->name);
+        active->changed.wait(*execution_lock, [&] { return worker.exited || active->shutting_down; });
+        stop_if_shutting_down();
+        if (ctx->gpr[4])
+            guest_write(active->memory, ctx->gpr[4], 8, worker.exit_status);
+        ctx->gpr[3] = 0;
+        break;
+    }
     case 52:
         ctx->gpr[3] = lv2_boot_create_ppu_thread(active->lv2, active->memory, &ctx->gpr[3]);
         if (ctx->gpr[3])
@@ -577,7 +610,8 @@ extern "C" void lv2_syscall(ppu_context *ctx)
             ctx->gpr[3] = UINT32_C(0x80010005);
             break;
         }
-        if (guest_read(active->memory, ctrl, 4) == UINT32_C(0xffffffff)) {
+        const uint32_t owner = static_cast<uint32_t>(guest_read(active->memory, ctrl, 4));
+        if (owner == UINT32_C(0xffffffff) || owner == UINT32_C(0xfffffffd)) {
             guest_write(active->memory, ctrl, 4, current->id);
             ctx->gpr[3] = 0;
             break;
@@ -591,27 +625,7 @@ extern "C" void lv2_syscall(ppu_context *ctx)
         }
         break;
     }
-    case 98: {
-        uint32_t ctrl = 0;
-        for (size_t i = 0; i < active->lv2->light_mutex_count; ++i) {
-            if (active->lv2->light_mutexes[i].id == object) {
-                ctrl = active->lv2->light_mutexes[i].control;
-                break;
-            }
-        }
-        if (!ctrl) {
-            ctx->gpr[3] = UINT32_C(0x80010005);
-            break;
-        }
-        if (guest_read(active->memory, ctrl, 4) == UINT32_C(0xffffffff)) {
-            guest_write(active->memory, ctrl, 4, current->id);
-            ctx->gpr[3] = 0;
-        } else {
-            ctx->gpr[3] = UINT32_C(0x8001000a); /* CELL_EBUSY */
-        }
-        break;
-    }
-    case 99: {
+    case 98: { /* _sys_lwmutex_unlock */
         uint32_t ctrl = 0;
         for (size_t i = 0; i < active->lv2->light_mutex_count; ++i) {
             if (active->lv2->light_mutexes[i].id == object) {
@@ -633,6 +647,27 @@ extern "C" void lv2_syscall(ppu_context *ctx)
             guest_write(active->memory, ctrl, 4, UINT32_C(0xffffffff));
         }
         ctx->gpr[3] = 0;
+        break;
+    }
+    case 99: { /* _sys_lwmutex_trylock */
+        uint32_t ctrl = 0;
+        for (size_t i = 0; i < active->lv2->light_mutex_count; ++i) {
+            if (active->lv2->light_mutexes[i].id == object) {
+                ctrl = active->lv2->light_mutexes[i].control;
+                break;
+            }
+        }
+        if (!ctrl) {
+            ctx->gpr[3] = UINT32_C(0x80010005);
+            break;
+        }
+        const uint32_t owner = static_cast<uint32_t>(guest_read(active->memory, ctrl, 4));
+        if (owner == UINT32_C(0xffffffff) || owner == UINT32_C(0xfffffffd)) {
+            guest_write(active->memory, ctrl, 4, current->id);
+            ctx->gpr[3] = 0;
+        } else {
+            ctx->gpr[3] = UINT32_C(0x8001000a); /* CELL_EBUSY */
+        }
         break;
     }
     case 102:
@@ -735,6 +770,23 @@ extern "C" void lv2_syscall(ppu_context *ctx)
         ctx->gpr[3] = 0;
         break;
     }
+    case 178: /* sys_spu_thread_group_join */
+        std::printf("LV2 178 PPU 0x%08" PRIx32 " joining SPU group 0x%08" PRIx32 "\n", current->id, object);
+        wait_on_object(WaitKind::event_queue, object, 0);
+        if (ctx->gpr[4] && guest_span(active->memory, ctx->gpr[4], 4, true))
+            guest_write(active->memory, ctx->gpr[4], 4, 1);
+        if (ctx->gpr[5] && guest_span(active->memory, ctx->gpr[5], 4, true))
+            guest_write(active->memory, ctx->gpr[5], 4, 0);
+        ctx->gpr[3] = 0;
+        break;
+    case 700:
+    case 707:
+    case 708:
+    case 715:
+    case 716:
+        wait_on_object(WaitKind::event_queue, UINT32_C(0x14100000), UINT64_C(20000));
+        ctx->gpr[3] = (number == 715 || number == 716) ? 0 : static_cast<uint64_t>(-11);
+        break;
     case 368: {
         const uint32_t max_len = static_cast<uint32_t>(ctx->gpr[4]);
         while (active->uart_rx_queue.empty() && !active->shutting_down) {
@@ -849,6 +901,9 @@ extern "C" void lv2_syscall(ppu_context *ctx)
         break;
     case 483:
         ctx->gpr[3] = active->prx.unload_module(active->memory, ctx->gpr[3], ctx->gpr[4]);
+        break;
+    case 496:
+        ctx->gpr[3] = active->prx.get_module_id_by_name(active->memory, ctx->gpr[3]);
         break;
     case 497:
         ctx->gpr[3] = active->prx.load_module(active->memory, active->lv2, ctx->gpr[3],
@@ -965,6 +1020,171 @@ extern "C" void ps3_indirect_call(ppu_context *ctx)
 
 static void dispatch(Dispatch *state, uint32_t address)
 {
+    std::thread rsx_ticker([state]() {
+        active = state;
+        uint64_t vblank = 0;
+        uint32_t get = 0;
+        uint32_t fifo_kicks = 0;
+        uint32_t sem_offset = 0;
+        uint32_t call_ret = 0;
+        bool in_call = false;
+        auto io_to_ea = [state](uint32_t io) -> uint32_t {
+            for (size_t i = 0; i < state->lv2->rsx_iomap_count; ++i) {
+                const auto &m = state->lv2->rsx_iomap[i];
+                if (io >= m.io && io < m.io + m.size)
+                    return m.ea + (io - m.io);
+            }
+            return 0;
+        };
+        while (true) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            std::unique_lock lock(state->execution);
+            if (state->shutting_down)
+                break;
+            const uint32_t qid = state->lv2->rsx_event_queue_id;
+            if (!qid)
+                continue;
+            const uint32_t dma = state->lv2->rsx_dma_ctrl;
+            const uint32_t drv = state->lv2->rsx_drv_info;
+            const uint32_t reports = UINT32_C(0x40300000);
+            bool flipped = false;
+            if (dma && guest_span(state->memory, dma + 0x40, 12, true)) {
+                const uint32_t put = static_cast<uint32_t>(guest_read(state->memory, dma + 0x40, 4));
+                uint32_t get = static_cast<uint32_t>(guest_read(state->memory, dma + 0x44, 4));
+                if (put != get) {
+                    if (fifo_kicks < 25)
+                        std::printf("[RSX] FIFO get=0x%08" PRIx32 " -> put=0x%08" PRIx32 " (kick #%u)\n",
+                                    get, put, fifo_kicks + 1);
+                    ++fifo_kicks;
+                    uint32_t steps = 0;
+                    uint32_t clears = 0, draws = 0, labels = 0;
+                    while (get != put && steps < 65536) {
+                        const uint32_t ea = io_to_ea(get);
+                        if (!ea || !guest_span(state->memory, ea, 4, false)) {
+                            get = put;
+                            break;
+                        }
+                        const uint32_t cmd = static_cast<uint32_t>(guest_read(state->memory, ea, 4));
+                        get += 4;
+                        ++steps;
+                        if (cmd == 0)
+                            continue;
+                        if ((cmd & 0xe0000003u) == 0x20000000u) { // JUMP
+                            get = cmd & 0x1ffffffcu;
+                            continue;
+                        }
+                        if ((cmd & 0x00000003u) == 0x00000002u) { // CALL
+                            call_ret = get;
+                            in_call = true;
+                            get = cmd & 0xfffffffcu;
+                            continue;
+                        }
+                        if (cmd == 0x00020000u && in_call) { // RETURN
+                            get = call_ret;
+                            in_call = false;
+                            continue;
+                        }
+                        const uint32_t count = (cmd >> 18) & 0x7ffu;
+                        const bool non_inc = (cmd & 0x40000000u) != 0;
+                        uint32_t method = cmd & 0xfffcu;
+                        for (uint32_t i = 0; i < count && get != put; ++i) {
+                            const uint32_t aea = io_to_ea(get);
+                            const uint32_t arg = (aea && guest_span(state->memory, aea, 4, false))
+                                ? static_cast<uint32_t>(guest_read(state->memory, aea, 4)) : 0;
+                            get += 4;
+                            if (method == 0x0050u) { // NV406E_SET_REFERENCE
+                                guest_write(state->memory, dma + 0x48, 4, arg);
+                            } else if (method == 0x0064u || method == 0x1d6cu) { // SEMAPHORE_OFFSET
+                                sem_offset = arg;
+                            } else if (method == 0x006cu || method == 0x1d74u) { // SEMAPHORE_RELEASE
+                                if (sem_offset < 0x10000u && guest_span(state->memory, reports + sem_offset, 4, true))
+                                    guest_write(state->memory, reports + sem_offset, 4, arg);
+                                if (fifo_kicks <= 10)
+                                    std::printf("[RSX]   label[0x%x] = 0x%08x (m=0x%x)\n", sem_offset, arg, method);
+                                ++labels;
+                            } else if (method == 0x1d70u) { // BACK_END_WRITE_SEMAPHORE_RELEASE
+                                const uint32_t swapped = (arg >> 16) | (arg << 16);
+                                if (sem_offset < 0x10000u && guest_span(state->memory, reports + sem_offset, 4, true))
+                                    guest_write(state->memory, reports + sem_offset, 4, swapped);
+                                if (fifo_kicks <= 10)
+                                    std::printf("[RSX]   be_label[0x%x] = 0x%08x (raw 0x%08x)\n", sem_offset, swapped, arg);
+                                ++labels;
+                            } else if (method == 0xe924u || method == 0x3feacu || (method == 0x0100u && arg == 0x3feadu)) {
+                                flipped = true;
+                            } else if (method == 0x1d94u) { // CLEAR_SURFACE
+                                ++clears;
+                            } else if (method == 0x1814u || method == 0x1820u) { // DRAW_ARRAYS / DRAW_INDEX
+                                ++draws;
+                            }
+                            if (!non_inc)
+                                method += 4;
+                        }
+                    }
+                    if (fifo_kicks <= 25 && (clears || draws || labels || flipped))
+                        std::printf("[RSX]   executed: %u labels, %u clears, %u draws%s\n",
+                                    labels, clears, draws, flipped ? ", FLIP" : "");
+                    guest_write(state->memory, dma + 0x44, 4, get);
+                }
+            }
+            ++vblank;
+            if (drv && guest_span(state->memory, drv + 0x1040, 0x40, true)) {
+                guest_write(state->memory, drv + 0x1040, 4, 0); /* flip status = done */
+                guest_write(state->memory, drv + 0x1070, 4, static_cast<uint32_t>(vblank));
+            }
+            const uint64_t intr_bits = UINT64_C(0x1) | (flipped ? UINT64_C(0x400) : UINT64_C(0));
+            const EventMessage msg{0, 0, intr_bits, 0};
+            std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> waiters;
+            const auto end = waiters_for(WaitKind::event_queue, qid, false, waiters);
+            if (end != waiters.begin()) {
+                waiters[0]->received_event = msg;
+                waiters[0]->waiting = WaitKind::none;
+                state->changed.notify_all();
+            } else {
+                auto &pending = state->event_queues[qid];
+                if (pending.size() < 2)
+                    pending.push_back(msg);
+            }
+            if ((vblank % 120) == 60) {
+                std::printf("[HEARTBEAT vblank=%" PRIu64 "] main waiting=%d wait_id=0x%08" PRIx32 " cia=0x%08" PRIx64 " lr=0x%08" PRIx64 "\n",
+                            vblank, static_cast<int>(state->main.waiting), state->main.wait_id,
+                            state->main.cpu.cia, state->main.cpu.lr);
+                if (state->main.waiting != WaitKind::none && (state->main.wait_id >> 24) == 0x95u) {
+                    for (size_t i = 0; i < state->lv2->light_mutex_count; ++i) {
+                        if (state->lv2->light_mutexes[i].id == state->main.wait_id) {
+                            const uint32_t c = state->lv2->light_mutexes[i].control;
+                            const uint32_t ow = static_cast<uint32_t>(guest_read(state->memory, c, 4));
+                            const uint32_t wt = static_cast<uint32_t>(guest_read(state->memory, c + 4, 4));
+                            std::printf("  lwmutex 0x%08" PRIx32 " ctrl=0x%08" PRIx32 " owner=0x%08" PRIx32 " waiter=0x%08" PRIx32 "\n",
+                                        state->main.wait_id, c, ow, wt);
+                            for (size_t w = 0; w < LV2_BOOT_THREAD_CAPACITY; ++w) {
+                                if (state->workers[w].id == ow) {
+                                    std::printf("  owner PPU 0x%08" PRIx32 " (%s) exited=%d waiting=%d wait_id=0x%08" PRIx32 " cia=0x%08" PRIx64 " lr=0x%08" PRIx64 "\n",
+                                                ow, state->lv2->threads[w].name, state->workers[w].exited,
+                                                static_cast<int>(state->workers[w].waiting), state->workers[w].wait_id,
+                                                state->workers[w].cpu.cia, state->workers[w].cpu.lr);
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+                std::fflush(stdout);
+            }
+            if (vblank == 180) {
+                std::printf("=== LIVE PPU THREADS AT VBLANK 180 ===\n");
+                for (size_t w = 0; w < LV2_BOOT_THREAD_CAPACITY; ++w) {
+                    if (state->workers[w].id && !state->workers[w].exited) {
+                        std::printf("  PPU 0x%08" PRIx32 " (%-24s) waiting=%d wait_id=0x%08" PRIx32 " cia=0x%08" PRIx64 " lr=0x%08" PRIx64 "\n",
+                                    state->workers[w].id, state->lv2->threads[w].name,
+                                    static_cast<int>(state->workers[w].waiting), state->workers[w].wait_id,
+                                    state->workers[w].cpu.cia, state->workers[w].cpu.lr);
+                    }
+                }
+                std::printf("======================================\n");
+                std::fflush(stdout);
+            }
+        }
+    });
     std::unique_lock lock(state->execution);
     execution_lock = &lock;
     PpuRunner &main = state->main;
@@ -981,6 +1201,8 @@ static void dispatch(Dispatch *state, uint32_t address)
     state->shutting_down = true;
     state->changed.notify_all();
     lock.unlock();
+    if (rsx_ticker.joinable())
+        rsx_ticker.join();
     for (auto &worker : state->workers)
         if (worker.host.joinable())
             worker.host.join();

@@ -4,9 +4,9 @@
 #include "guest_image.h"
 
 enum {
-    LV2_BOOT_SYNC_CAPACITY = 512,
-    LV2_BOOT_CONTAINER_CAPACITY = 16,
-    LV2_BOOT_THREAD_CAPACITY = 64,
+    LV2_BOOT_SYNC_CAPACITY = 2048,
+    LV2_BOOT_CONTAINER_CAPACITY = 32,
+    LV2_BOOT_THREAD_CAPACITY = 256,
 };
 
 struct lv2_semaphore {
@@ -43,6 +43,7 @@ struct lv2_rwlock {
     uint32_t id;
     uint32_t protocol;
     uint32_t readers;
+    uint32_t writers;
     char name[9];
 };
 
@@ -139,6 +140,15 @@ struct lv2_boot {
     size_t shared_memory_count;
     uint32_t spu_group_count;
     uint32_t spu_thread_count;
+    uint32_t rsx_event_queue_id;
+    uint32_t rsx_dma_ctrl;
+    uint32_t rsx_drv_info;
+    struct {
+        uint32_t io;
+        uint32_t ea;
+        uint32_t size;
+    } rsx_iomap[32];
+    size_t rsx_iomap_count;
 };
 
 #define LV2_BOOT_MAIN_PPU_ID UINT32_C(0x01000000)

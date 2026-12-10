@@ -177,13 +177,22 @@ KNOWN_PRX = {
                   80000),
     "msmw2.elf": ("msmw2", "/dev_flash/vsh/module/msmw2.sprx",
                   0x0ab00000, "44cea7dd54da54895f6aa7a5065d9c699be3072f34b9d8e2278f0e995b30c3d4",
-                  120000),
+                  350000),
     "sacd.elf": ("sacd", "/dev_flash/vsh/module/sacd.sprx",
                  0x0ad00000, "86fceb231ade166b6b88f979f4c879d67c7fc97c2626486e7f9ce318944c2cda",
                  30000),
     "libmtp.elf": ("libmtp", "/dev_flash/vsh/module/libmtp.sprx",
                    0x0ae00000, "8c17672b719181545e40e5fe34a7827f98ffb6109b8c09379d3decf043de6407",
                    40000),
+    "soundvisualizer_plugin.elf": ("soundvisualizer_plugin", "/dev_flash/vsh/module/soundvisualizer_plugin.sprx",
+                                   0x0af00000, "05786d2313e39a38cb036d809eabc351933e3b8c562eedea61574b2ca48846e7",
+                                   20000),
+    "sysconf_plugin.elf": ("sysconf_plugin", "/dev_flash/vsh/module/sysconf_plugin.sprx",
+                           0x0b000000, "89f2f34dd8aebdc951bd4506eba0b66f8284925d544f1825dc2c434fe266659b",
+                           250000),
+    "libtiffdec.elf": ("libtiffdec", "/dev_flash/sys/internal/libtiffdec.sprx",
+                       0x0b300000, "85a777333f794d386133893201ec67edef6c879cd50db7fb44ae7e3377cc3891",
+                       30000),
     "explore_plugin.elf": ("explore_plugin", "/dev_flash/vsh/module/explore_plugin.sprx",
                            0x08000000, None, 15000),
 }
@@ -242,9 +251,10 @@ def prx_images_source(prepared):
     return "\n".join(lines) + "\n"
 
 
-def prx_var_exports(module, data, base):
+def prx_exports(module, data, base):
     exp_top, exp_end = struct.unpack_from(">II", module.data, module.modinfo_off + 0x24)
-    out = {}
+    fn_out = {}
+    var_out = {}
     off = exp_top
     while off < exp_end:
         size = data[off]
@@ -252,19 +262,47 @@ def prx_var_exports(module, data, base):
             break
         funcs, vars_ = struct.unpack_from(">HH", data, off + 6)
         name_ptr, nids_ptr, addrs_ptr = struct.unpack_from(">III", data, off + 16)
-        if vars_ and name_ptr and nids_ptr and addrs_ptr:
+        if name_ptr and nids_ptr and addrs_ptr:
             name_off = name_ptr - base
             name_end = data.find(b"\0", name_off)
             lib = data[name_off:name_end].decode("ascii", errors="ignore")
+            for i in range(funcs):
+                nid, = struct.unpack_from(">I", data, (nids_ptr - base) + i * 4)
+                val, = struct.unpack_from(">I", data, (addrs_ptr - base) + i * 4)
+                fn_out[(lib, nid)] = val
             for i in range(funcs, funcs + vars_):
                 nid, = struct.unpack_from(">I", data, (nids_ptr - base) + i * 4)
                 val, = struct.unpack_from(">I", data, (addrs_ptr - base) + i * 4)
-                out[(lib, nid)] = val
+                var_out[(lib, nid)] = val
         off += size
-    return out
+    return fn_out, var_out
 
 
-def apply_prx_var_imports(module, data, base, var_providers):
+def _apply_stub_chain(data, base, stub_ptr, target):
+    patched = 0
+    pos = stub_ptr - base
+    while pos + 12 <= len(data):
+        rel_type, patch_addr, addend = struct.unpack_from(">III", data, pos)
+        if rel_type == 0:
+            break
+        pos += 12
+        if patch_addr < base:
+            continue
+        poff = patch_addr - base
+        val = (target + addend) & 0xffffffff
+        if rel_type == 1 and poff + 4 <= len(data):
+            struct.pack_into(">I", data, poff, val)
+            patched += 1
+        elif rel_type == 4 and poff + 2 <= len(data):
+            struct.pack_into(">H", data, poff, val & 0xffff)
+            patched += 1
+        elif rel_type == 6 and poff + 2 <= len(data):
+            struct.pack_into(">H", data, poff, ((val + 0x8000) >> 16) & 0xffff)
+            patched += 1
+    return patched
+
+
+def apply_prx_var_imports(module, data, base, var_providers, fn_providers):
     imp_top, imp_end = struct.unpack_from(">II", module.data, module.modinfo_off + 0x2c)
     patched = 0
     off = imp_top
@@ -272,39 +310,27 @@ def apply_prx_var_imports(module, data, base, var_providers):
         size = data[off]
         if size < 36:
             break
-        vars_, = struct.unpack_from(">H", data, off + 8)
-        if vars_:
-            name_ptr = struct.unpack_from(">I", data, off + 16)[0]
-            vnid_ptr, vstub_ptr = struct.unpack_from(">II", data, off + 28)
-            if name_ptr and vnid_ptr and vstub_ptr:
-                name_off = name_ptr - base
-                name_end = data.find(b"\0", name_off)
-                lib = data[name_off:name_end].decode("ascii", errors="ignore")
+        flags, funcs, vars_ = struct.unpack_from(">HHH", data, off + 4)
+        name_ptr, fnid_ptr, _, vnid_ptr, vstub_ptr = struct.unpack_from(">IIIII", data, off + 16)
+        if name_ptr:
+            name_off = name_ptr - base
+            name_end = data.find(b"\0", name_off)
+            lib = data[name_off:name_end].decode("ascii", errors="ignore")
+            if vars_ and vnid_ptr and vstub_ptr:
                 for i in range(vars_):
                     nid, = struct.unpack_from(">I", data, (vnid_ptr - base) + i * 4)
                     stub_ptr, = struct.unpack_from(">I", data, (vstub_ptr - base) + i * 4)
                     target = var_providers.get((lib, nid))
-                    if target is None or not stub_ptr or stub_ptr < base:
-                        continue
-                    pos = stub_ptr - base
-                    while pos + 12 <= len(data):
-                        rel_type, patch_addr, addend = struct.unpack_from(">III", data, pos)
-                        if rel_type == 0:
-                            break
-                        pos += 12
-                        if patch_addr < base:
-                            continue
-                        poff = patch_addr - base
-                        val = (target + addend) & 0xffffffff
-                        if rel_type == 1 and poff + 4 <= len(data):
-                            struct.pack_into(">I", data, poff, val)
-                            patched += 1
-                        elif rel_type == 4 and poff + 2 <= len(data):
-                            struct.pack_into(">H", data, poff, val & 0xffff)
-                            patched += 1
-                        elif rel_type == 6 and poff + 2 <= len(data):
-                            struct.pack_into(">H", data, poff, ((val + 0x8000) >> 16) & 0xffff)
-                            patched += 1
+                    if target is not None and stub_ptr and stub_ptr >= base:
+                        patched += _apply_stub_chain(data, base, stub_ptr, target)
+            if (flags & 0x2000) and funcs and fnid_ptr:
+                freloc_ptr = fnid_ptr + funcs * 4
+                for i in range(funcs):
+                    nid, = struct.unpack_from(">I", data, (fnid_ptr - base) + i * 4)
+                    stub_ptr, = struct.unpack_from(">I", data, (freloc_ptr - base) + i * 4)
+                    target = fn_providers.get((lib, nid))
+                    if target is not None and stub_ptr and stub_ptr >= base:
+                        patched += _apply_stub_chain(data, base, stub_ptr, target)
         off += size
     return patched
 
@@ -467,7 +493,7 @@ def discover_blocks(image, fixed_ranges, seeds, instruction_limit, walk_fixed=Fa
         if target is not None:
             leaders.add(target)
             pending.append(target)
-        elif walk_fixed and word == 0x4e800420:  # bctr
+        elif word == 0x4e800420:  # bctr
             for jt in jtable_targets(image, address):
                 leaders.add(jt)
                 pending.append(jt)
@@ -586,6 +612,7 @@ def main():
             for entry in library["entries"]
             if entry["kind"] == "variable"
         }
+        fn_providers = dict(providers)
         preloaded_prx = []
         for path in prx_paths:
             info = KNOWN_PRX.get(path.name)
@@ -599,12 +626,14 @@ def main():
                 raise ValueError(f"expected text and data segments in {name}")
             data, _ = ds_relocations(module, base)
             data = bytearray(data)
-            var_providers.update(prx_var_exports(module, data, base))
+            prx_fns, prx_vars = prx_exports(module, data, base)
+            fn_providers.update(prx_fns)
+            var_providers.update(prx_vars)
             preloaded_prx.append((path, name, module, base, data))
         total_vpatches = 0
         for path, name, module, base, data in preloaded_prx:
-            total_vpatches += apply_prx_var_imports(module, data, base, var_providers)
-        print(f"Applied {total_vpatches} static PRX variable-import patches")
+            total_vpatches += apply_prx_var_imports(module, data, base, var_providers, fn_providers)
+        print(f"Applied {total_vpatches} static PRX variable/fnptr-import patches")
         for path, _, module, _, data in preloaded_prx:
             meta, entries, budget = prepare_prx_module(image, vsh, path, Prx, providers, preloaded=(module, data))
             prepared_prx.append(meta)
@@ -794,9 +823,9 @@ def main():
         for _, seg_data in vsh.segments:
             for off in range(0, len(seg_data) - 7, 4):
                 code, toc = struct.unpack_from(">II", seg_data, off)
-                if toc == 0x6f5558 and 0x380000 <= code < 0x3a0000 and code % 4 == 0:
+                if toc == 0x6f5558 and 0x380000 <= code < 0x400000 and code % 4 == 0:
                     paf_text_entries.add(code)
-        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(paf_text_entries), 120000, walk_fixed=True)])
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(paf_text_entries), 260000, walk_fixed=True)])
         sysutil_entries = set()
         for _, seg_data in vsh.segments:
             for off in range(0, len(seg_data) - 7, 4):
@@ -818,6 +847,13 @@ def main():
                 if toc == 0x6f5558 and 0x490000 <= code < 0x560000 and code % 4 == 0:
                     mms_db_entries.add(code)
         ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(mms_db_entries), 320000, walk_fixed=True)])
+        np_entries = set()
+        for _, seg_data in vsh.segments:
+            for off in range(0, len(seg_data) - 7, 4):
+                code, toc = struct.unpack_from(">II", seg_data, off)
+                if toc == 0x6f5558 and 0x200000 <= code < 0x300000 and code % 4 == 0:
+                    np_entries.add(code)
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(np_entries), 360000, walk_fixed=True)])
         covered = {a for s, e in ranges for a in range(s, e, 4)}
         all_cont = sorted({
             e for s, e in ranges
@@ -844,6 +880,7 @@ def main():
         sysutil_entries = set()
         paf_rco_entries = set()
         mms_db_entries = set()
+        np_entries = set()
     lifter = CheckedLifter()
     lifter.function_entries = {start for start, _ in ranges}
     instructions = [
@@ -866,7 +903,7 @@ def main():
         continuations = {
             function.fallthrough_to for function in lifter.functions if function.fallthrough_to
         }
-        refs = (lifter.call_targets | lifter.branch_targets | continuations | startup_entries | worker_entries | prx_entries | post_audio_entries | late_boot_entries | xreg_post_entries | vsh_subsys_entries | avset_entries | video_entries | av_post_entries | hid_sys_entries | vsh_core_entries | vsh_index_entries | vsh_boot2_entries | paf_entries | gcm_entries | paf_ui_entries | paf_text_entries | sysutil_entries | paf_rco_entries | mms_db_entries) - emitted
+        refs = (lifter.call_targets | lifter.branch_targets | continuations | startup_entries | worker_entries | prx_entries | post_audio_entries | late_boot_entries | xreg_post_entries | vsh_subsys_entries | avset_entries | video_entries | av_post_entries | hid_sys_entries | vsh_core_entries | vsh_index_entries | vsh_boot2_entries | paf_entries | gcm_entries | paf_ui_entries | paf_text_entries | sysutil_entries | paf_rco_entries | mms_db_entries | np_entries) - emitted
         entries = [
             (target, end) for target in sorted(refs)
             for start, end in ranges if start < target < end

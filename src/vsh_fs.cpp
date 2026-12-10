@@ -156,6 +156,8 @@ uint32_t VshFs::control(guest_image *memory, uint32_t fd, uint32_t operation, ui
     std::printf("LV2 817 sys_fs_fcntl op 0x%08x\n", static_cast<unsigned>(operation));
     if ((operation & 0xffffff00u) == 0x80000000u)
         return 0;
+    if (operation != 0xc0000006 && (operation & 0xffffff00u) == 0xc0000000u)
+        return 0;
     if (operation != 0xc0000006 || fd != UINT32_MAX)
         return not_implemented;
     if (size != 0x20)

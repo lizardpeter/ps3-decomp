@@ -120,6 +120,8 @@ uint32_t VshPrxRegistry::publish(guest_image *memory, Exports exports, std::vect
     pending_.clear();
 
     for (auto &request : imports) {
+        if (!guest_span(memory, request.slot, 4, true))
+            continue;
         const auto found = exports_.find(request.symbol);
         if (found == exports_.end()) {
             pending_.push_back(std::move(request));
@@ -138,6 +140,8 @@ void VshPrxRegistry::unpublish(guest_image *memory, LoadedModule &module)
         exports_.erase(symbol);
     module.exports.clear();
     for (auto &request : module.bindings) {
+        if (!guest_span(memory, request.slot, 4, true))
+            continue;
         guest_write(memory, request.slot, 4, request.original);
         pending_.push_back(std::move(request));
     }
@@ -397,4 +401,19 @@ uint32_t VshPrxRegistry::register_library(guest_image *memory, uint64_t address)
     std::printf("LV2 486 registered library 0x%08" PRIx64 " with %zu exports (%zu pending)\n",
                 address, export_count, pending_.size());
     return 0;
+}
+
+uint32_t VshPrxRegistry::get_module_id_by_name(guest_image *memory, uint64_t name_address)
+{
+    std::string name;
+    if (!read_name(memory, name_address, name))
+        return bad_address;
+    for (const auto &module : modules_) {
+        if (module.state != ModuleState::absent && module.image && name == module.image->name) {
+            std::printf("LV2 496 get_module_id_by_name(%s) -> 0x%08" PRIx32 "\n", name.c_str(), module.id);
+            return module.id;
+        }
+    }
+    std::printf("LV2 496 get_module_id_by_name(%s) -> UNKNOWN_MODULE\n", name.c_str());
+    return UINT32_C(0x8001112e);
 }

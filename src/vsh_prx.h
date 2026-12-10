@@ -47,6 +47,7 @@ public:
     uint32_t unload_module(guest_image *memory, uint64_t id, uint64_t flags);
     uint32_t register_module(guest_image *memory, uint64_t name, uint64_t options);
     uint32_t register_library(guest_image *memory, uint64_t address);
+    uint32_t get_module_id_by_name(guest_image *memory, uint64_t name_address);
 
 private:
     enum class SymbolKind { function, data };
