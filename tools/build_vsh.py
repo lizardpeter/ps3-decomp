@@ -98,7 +98,7 @@ def main():
     subprocess.run([
         *cxx_common, "-O2",
         str(ROOT / "src" / "vsh_aot.cpp"), str(ROOT / "src" / "vsh_prx.cpp"),
-        str(ROOT / "src" / "vsh_fs.cpp"),
+        str(ROOT / "src" / "vsh_fs.cpp"), str(ROOT / "src" / "vsh_rsx.cpp"),
         *shard_objs, str(prx_obj), *objects,
         "-o", str(executable),
     ], check=True)

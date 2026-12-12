@@ -1262,6 +1262,29 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 601:
         puts(" sys_storage_close");
         return 0;
+    case 602: {
+        printf(" sys_storage_read (start=%" PRIu64 ", cnt=%" PRIu64 ")\n", args[2], args[3]);
+        const uint64_t bytes = args[3] * 512u;
+        uint8_t *dst = bytes ? guest_span(memory, args[4], (size_t)bytes, true) : NULL;
+        if (dst) {
+            memset(dst, 0, (size_t)bytes);
+            if (args[2] == 0 && bytes >= 0x40) {
+                guest_write(memory, args[4] + 0x10, 8, UINT64_C(0x000000000face0ff));
+                guest_write(memory, args[4] + 0x18, 8, UINT64_C(0x00000000deadface));
+                guest_write(memory, args[4] + 0x20, 8, 1);
+                guest_write(memory, args[4] + 0x30, 8, UINT64_C(0x04000000));
+                guest_write(memory, args[4] + 0x38, 8, 512);
+            }
+        }
+        if (args[5] && guest_span(memory, args[5], 4, true))
+            guest_write(memory, args[5], 4, args[3]);
+        return 0;
+    }
+    case 603:
+        printf(" sys_storage_write (start=%" PRIu64 ", cnt=%" PRIu64 ")\n", args[2], args[3]);
+        if (args[5] && guest_span(memory, args[5], 4, true))
+            guest_write(memory, args[5], 4, args[3]);
+        return 0;
     case 604:
         puts(" sys_storage_send_device_command");
         return 0;
@@ -1275,10 +1298,10 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
             return CELL_EFAULT;
         memset(info, 0, 0x50);
         memcpy(info, "PS3_HDD", 7);
-        guest_write(memory, args[1] + 0x20, 8, UINT64_C(0x04000000)); /* 32 GiB */
-        guest_write(memory, args[1] + 0x28, 4, 512);                  /* sector size */
-        guest_write(memory, args[1] + 0x30, 8, 1);                    /* flags */
-        guest_write(memory, args[1] + 0x38, 4, 2);                    /* region count */
+        guest_write(memory, args[1] + 0x28, 8, UINT64_C(0x04000000)); /* 32 GiB @ 512B */
+        guest_write(memory, args[1] + 0x30, 4, 512);                  /* sector size */
+        guest_write(memory, args[1] + 0x38, 1, 1);                    /* writable */
+        guest_write(memory, args[1] + 0x3c, 4, 2);                    /* region count */
         return 0;
     }
     case 610:

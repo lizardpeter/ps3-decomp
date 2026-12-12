@@ -1,6 +1,7 @@
 #include "vsh_aot.h"
 #include "vsh_prx.h"
 #include "vsh_fs.h"
+#include "vsh_rsx.h"
 #include "ppu_recomp.h"
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <csetjmp>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <system_error>
 #include <thread>
@@ -1022,6 +1024,7 @@ static void dispatch(Dispatch *state, uint32_t address)
 {
     std::thread rsx_ticker([state]() {
         active = state;
+        auto rsx = std::make_unique<VshRsx>();
         uint64_t vblank = 0;
         uint32_t get = 0;
         uint32_t fifo_kicks = 0;
@@ -1111,10 +1114,13 @@ static void dispatch(Dispatch *state, uint32_t address)
                                 ++labels;
                             } else if (method == 0xe924u || method == 0x3feacu || (method == 0x0100u && arg == 0x3feadu)) {
                                 flipped = true;
-                            } else if (method == 0x1d94u) { // CLEAR_SURFACE
-                                ++clears;
-                            } else if (method == 0x1814u || method == 0x1820u) { // DRAW_ARRAYS / DRAW_INDEX
-                                ++draws;
+                                rsx->on_flip(state->memory, method == 0xe924u ? arg : 0u, "work/rsx_frame.ppm");
+                            } else {
+                                if (method == 0x1d94u)
+                                    ++clears;
+                                else if (method == 0x1814u || method == 0x1824u)
+                                    ++draws;
+                                rsx->method(state->memory, state->lv2, method, arg);
                             }
                             if (!non_inc)
                                 method += 4;
