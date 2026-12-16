@@ -108,10 +108,10 @@ KNOWN_PRX = {
                        55000),
     "mms.elf": ("mms", "/dev_flash/vsh/module/mms.sprx",
                 0x09000000, "3b16fc41131fca40d058e790e517e8a43ca947f2ec5083d06afd54a7c4cb373f",
-                160000),
+                260000),
     "custom_render_plugin.elf": ("custom_render_plugin", "/dev_flash/vsh/module/custom_render_plugin.sprx",
                                  0x09200000, "63cdee01a142bd4b4cf565da7a866513bc94e5f58e5bf2ece5b630007c3aa088",
-                                 160000),
+                                 220000),
     "basic_plugins.elf": ("basic_plugins", "/dev_flash/vsh/module/basic_plugins.sprx",
                           0x09400000, "29a7fec140c26b1b574fff6e05459935ec25498709a8efc08d5cc5da9c83bc3c",
                           140000),
@@ -193,6 +193,78 @@ KNOWN_PRX = {
     "libtiffdec.elf": ("libtiffdec", "/dev_flash/sys/internal/libtiffdec.sprx",
                        0x0b300000, "85a777333f794d386133893201ec67edef6c879cd50db7fb44ae7e3377cc3891",
                        30000),
+    "libjpgenc.elf": ("libjpgenc", "/dev_flash/sys/external/libjpgenc.sprx",
+                      0x0b400000, "4f75dc36709670f2abc45de988c919ad40e9e03830d134450c8fa4946334441b",
+                      60000),
+    "libpngenc.elf": ("libpngenc", "/dev_flash/sys/external/libpngenc.sprx",
+                      0x0b500000, "7819156f70ec58558a1842155917594bbbd0d0c13b79686677aa441e88881db7",
+                      60000),
+    "mms_maintenance.elf": ("mms_maintenance", "/dev_flash/vsh/module/mms_maintenance.sprx",
+                            0x0b600000, "141074b5637542bf3b1c42a906b17df3f6bbb9f6162c86ea533fb25cd15b3323",
+                            80000),
+    "mms_ext_mini.elf": ("mms_ext_mini", "/dev_flash/vsh/module/mms_ext_mini.sprx",
+                         0x0b700000, "e29b5edbcb8d3d6c6987fc480f4e0647ce13a90a117e039e11d00cd5529b2662",
+                         30000),
+    "libft2d.elf": ("libft2d", "/dev_flash/sys/internal/libft2d.sprx",
+                    0x0b800000, "ea5d6fc028851e064c432218d0fb1472c99b8de7343e9209e9b88414dedd1702",
+                    40000),
+    "x3_amgsdk.elf": ("x3_amgsdk", "/dev_flash/vsh/module/x3_amgsdk.sprx",
+                      0x0b900000, "f8ae1a7674798c52d9b89f767ed073c2ef4fe78abb08efc8160ca07c4c2ac1e7",
+                      40000),
+    "x3_mdimp1.elf": ("x3_mdimp1", "/dev_flash/vsh/module/x3_mdimp1.sprx",
+                      0x0ba00000, "0bb0cec9f5c61b56ba93c892ba680ca3407a7a4e51092b5779fca59bd9ce4151",
+                      40000),
+    "x3_mdimp2.elf": ("x3_mdimp2", "/dev_flash/vsh/module/x3_mdimp2.sprx",
+                      0x0bb00000, "23ab34265a60f58b33a3fb194b3913072b17d722bfc26fafd5a513ed38ec181a",
+                      40000),
+    "x3_mdimp3.elf": ("x3_mdimp3", "/dev_flash/vsh/module/x3_mdimp3.sprx",
+                      0x0bc00000, "58bddd64e48795d723b639dce6854202d6ba9e6d4603dcdf5d4bac62f48554f9",
+                      40000),
+    "x3_mdimp4.elf": ("x3_mdimp4", "/dev_flash/vsh/module/x3_mdimp4.sprx",
+                      0x0bd00000, "22a4db2b402016696ad35b8f95a89a0b20044dd1dc81e4506a655e26c7faf050",
+                      40000),
+    "x3_mdimp5.elf": ("x3_mdimp5", "/dev_flash/vsh/module/x3_mdimp5.sprx",
+                      0x0be00000, "2ea1a0bf68f386e5cf949dcbf06666d6c97c7057a1deebf0967f2819683c11e8",
+                      40000),
+    "x3_mdimp6.elf": ("x3_mdimp6", "/dev_flash/vsh/module/x3_mdimp6.sprx",
+                      0x0bf00000, "b76a00c096ebdfcad56d0bd9d6c45fff5f7771e85e7bff7c104dacc70cb23909",
+                      60000),
+    "x3_mdimp7.elf": ("x3_mdimp7", "/dev_flash/vsh/module/x3_mdimp7.sprx",
+                      0x0c000000, "da3014ebbbf490ad0dcb9c054d47fe428daf312637c73759d2507f0d17a0635f",
+                      40000),
+    "x3_mdimp8.elf": ("x3_mdimp8", "/dev_flash/vsh/module/x3_mdimp8.sprx",
+                      0x0c100000, "b46bd018f9ea936a13050bb71fd1adc6a62a3af592a713db21a6da63aa780298",
+                      40000),
+    "x3_mdimp9.elf": ("x3_mdimp9", "/dev_flash/vsh/module/x3_mdimp9.sprx",
+                      0x0c200000, "9484532e5f5b02e7dae12d75428ba269d177a0f6be47d95f69db2c8cb357f70d",
+                      40000),
+    "x3_mdimp10.elf": ("x3_mdimp10", "/dev_flash/vsh/module/x3_mdimp10.sprx",
+                       0x0c300000, "3dc35f4c2ac142aff7875ca5b09d957bebc03e72a6f26de010d300c6e73aaece",
+                       100000),
+    "x3_mdimp11.elf": ("x3_mdimp11", "/dev_flash/vsh/module/x3_mdimp11.sprx",
+                       0x0c400000, "fdc1680c8eb99a5f1e6e781c7879eec6461a589bfe3bfd6331aa00e7a59890c6",
+                       40000),
+    "x3_mdimp12.elf": ("x3_mdimp12", "/dev_flash/vsh/module/x3_mdimp12.sprx",
+                       0x0c500000, "a6f06be13c2806b960176b6dffc3325cc26bbc096c5e00d5f29cbf4fc3a96a73",
+                       40000),
+    "mms_cls.elf": ("mms_cls", "/dev_flash/vsh/module/mms_cls.sprx",
+                    0x0c600000, "4bd9eb4751ed9f0691ea8a78a2f9cc52e8f6bc38e0da7d2dca687adbd68dc376",
+                    120000),
+    "libmcadpt.elf": ("libmcadpt", "/dev_flash/sys/internal/libmcadpt.sprx",
+                      0x0c700000, "86a4684bef04b0bb996a8f17706244d7f78ad5a8a98c7acfc40aba13ceaa469f",
+                      20000),
+    "vmclib.elf": ("vmclib", "/dev_flash/vsh/module/vmclib.sprx",
+                   0x0c800000, "44c19be701cf43644d1eb6bf4eafcb37deb2b5fa911550ae2dc1c0e3a541f1b5",
+                   40000),
+    "np_trophy_util.elf": ("np_trophy_util", "/dev_flash/vsh/module/np_trophy_util.sprx",
+                           0x0c900000, "7eef5982026ac3d40dacc11473663a8da7e61c0f3efd4e733163928c5d8b3c22",
+                           120000),
+    "mintx_client.elf": ("mintx_client", "/dev_flash/vsh/module/mintx_client.sprx",
+                         0x0ca00000, "74f921fc0d76b47bb42f180ad8bf3f2155017bbbbbfb3e96d867b9a1e79ab754",
+                         140000),
+    "mintx_client_upload.elf": ("mintx_client_upload", "/dev_flash/vsh/module/mintx_client_upload.sprx",
+                                0x0cb00000, "d12cb604b8ff3b6185b5ef2f5a70b26af682493b34be3d5a547e58d9c4dcf5d6",
+                                60000),
     "explore_plugin.elf": ("explore_plugin", "/dev_flash/vsh/module/explore_plugin.sprx",
                            0x08000000, None, 15000),
 }
@@ -898,16 +970,22 @@ def main():
 
     for start, end in ranges:
         lift(start, end)
+    from bisect import bisect_right
+    sorted_ranges = sorted(ranges)
+    range_starts = [s for s, _ in sorted_ranges]
     while True:
         emitted = {function.start_addr for function in lifter.functions}
         continuations = {
             function.fallthrough_to for function in lifter.functions if function.fallthrough_to
         }
         refs = (lifter.call_targets | lifter.branch_targets | continuations | startup_entries | worker_entries | prx_entries | post_audio_entries | late_boot_entries | xreg_post_entries | vsh_subsys_entries | avset_entries | video_entries | av_post_entries | hid_sys_entries | vsh_core_entries | vsh_index_entries | vsh_boot2_entries | paf_entries | gcm_entries | paf_ui_entries | paf_text_entries | sysutil_entries | paf_rco_entries | mms_db_entries | np_entries) - emitted
-        entries = [
-            (target, end) for target in sorted(refs)
-            for start, end in ranges if start < target < end
-        ]
+        entries = []
+        for target in sorted(refs):
+            idx = bisect_right(range_starts, target) - 1
+            if idx >= 0:
+                start, end = sorted_ranges[idx]
+                if start < target < end:
+                    entries.append((target, end))
         if not entries:
             break
         for start, end in entries:

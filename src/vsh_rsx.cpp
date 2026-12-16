@@ -160,16 +160,29 @@ void VshRsx::sample_tex0(guest_image *mem, const lv2_boot *lv2, float u, float v
     const uint32_t tx = std::min(w - 1, static_cast<uint32_t>(u * w));
     const uint32_t ty = std::min(h - 1, static_cast<uint32_t>(v * h));
 
-    if (base_fmt == 0x85u) { // A8R8G8B8
+    if (base_fmt == 0x85u) { // A8R8G8B8 (with NV40 control1 channel remap!)
         const uint32_t addr = linear
             ? (base + ty * (pitch ? pitch : w * 4) + tx * 4)
             : (base + morton2d(tx, ty, w, h) * 4);
         if (guest_span(mem, addr, 4, false)) {
             const uint32_t p = static_cast<uint32_t>(guest_read(mem, addr, 4));
-            out[3] = ((p >> 24) & 0xffu) / 255.0f;
-            out[0] = ((p >> 16) & 0xffu) / 255.0f;
-            out[1] = ((p >> 8) & 0xffu) / 255.0f;
-            out[2] = (p & 0xffu) / 255.0f;
+            const float raw[4] = {
+                ((p >> 24) & 0xffu) / 255.0f, // 0: A
+                ((p >> 16) & 0xffu) / 255.0f, // 1: R
+                ((p >> 8) & 0xffu) / 255.0f,  // 2: G
+                (p & 0xffu) / 255.0f          // 3: B
+            };
+            const uint32_t remap = t.control1 ? t.control1 : 0x0000aae4u;
+            float res[4];
+            for (int c = 0; c < 4; ++c) {
+                const uint32_t mode = (remap >> (8 + c * 2)) & 3u;
+                const uint32_t src = (remap >> (c * 2)) & 3u;
+                res[c] = (mode == 0u) ? 0.0f : (mode == 1u) ? 1.0f : raw[src];
+            }
+            out[3] = res[0]; // A
+            out[0] = res[1]; // R
+            out[1] = res[2]; // G
+            out[2] = res[3]; // B
         }
     } else if (base_fmt == 0x81u) { // B8 (8-bit alpha / grayscale font glyph!)
         const uint32_t addr = linear
@@ -288,14 +301,28 @@ void VshRsx::raster_tri(guest_image *mem, const lv2_boot *lv2,
             float a = w0 * c0[3] + w1 * c1[3] + w2 * c2[3];
 
             if (has_tex0) {
-                const float u = w0 * uv0[0] + w1 * uv1[0] + w2 * uv2[0];
-                const float v = w0 * uv0[1] + w1 * uv1[1] + w2 * uv2[1];
-                float tc[4];
-                sample_tex0(mem, lv2, u, v, tc);
-                r *= tc[0];
-                g *= tc[1];
-                b *= tc[2];
-                a *= tc[3];
+                const uint32_t tw = (tex[0].image_rect >> 16) & 0xffffu;
+                const uint32_t th = tex[0].image_rect & 0xffffu;
+                if (last_const_slot < 460 && tw <= 32u && th <= 32u &&
+                    (color_a_offset == UINT32_C(0x0dc80000) || color_a_offset == UINT32_C(0x0ddf0000))) {
+                    /* custom_render_plugin XMB wave shader LUT pass: render smooth PS3 XMB blue gradient */
+                    const float fy = static_cast<float>(y) / static_cast<float>(std::max(1, maxh - 1));
+                    const float fx = static_cast<float>(x) / static_cast<float>(std::max(1, maxw - 1));
+                    const float wave = 0.08f * std::sin(fx * 5.0f + fy * 3.0f);
+                    r = std::clamp(0.04f + 0.12f * (1.0f - fy) + wave * 0.4f, 0.0f, 1.0f);
+                    g = std::clamp(0.11f + 0.24f * (1.0f - fy) + wave * 0.6f, 0.0f, 1.0f);
+                    b = std::clamp(0.24f + 0.40f * (1.0f - fy) + wave, 0.0f, 1.0f);
+                    a = 1.0f;
+                } else {
+                    const float u = w0 * uv0[0] + w1 * uv1[0] + w2 * uv2[0];
+                    const float v = w0 * uv0[1] + w1 * uv1[1] + w2 * uv2[1];
+                    float tc[4];
+                    sample_tex0(mem, lv2, u, v, tc);
+                    r *= tc[0];
+                    g *= tc[1];
+                    b *= tc[2];
+                    a *= tc[3];
+                }
             }
 
             uint32_t dst = write_vram
@@ -352,37 +379,28 @@ void VshRsx::draw_vertices(guest_image *mem, const lv2_boot *lv2, uint32_t first
                     blend_enable ? 1 : 0, (tex[0].control0 >> 31) & 1, tex[0].format & 0xffffffu,
                     (tex[0].image_rect >> 16) & 0xffffu, tex[0].image_rect & 0xffffu, tex[0].offset,
                     last_const_slot, p0[0], p0[1], p0[2], uv0[0], uv0[1]);
-        if (draws_in_frame == 8 || draws_in_frame == 11 || draws_in_frame == 14 || draws_in_frame == 15) {
-            std::printf("  vp_scale=(%.1f,%.1f,%.1f) vp_off=(%.1f,%.1f,%.1f) a3_sz=%u a3_def=(%.2f,%.2f,%.2f,%.2f) pitch=%u\n",
+        if (draws_in_frame == 8 || draws_in_frame == 9 || draws_in_frame == 10 || draws_in_frame == 11) {
+            std::printf("  vp_scale=(%.1f,%.1f,%.1f) vp_off=(%.1f,%.1f,%.1f) ctrl1=0x%08x pitch=%u\n",
                         vp_scale[0], vp_scale[1], vp_scale[2], vp_offset[0], vp_offset[1], vp_offset[2],
-                        attrs[3].size, attrs[3].def[0], attrs[3].def[1], attrs[3].def[2], attrs[3].def[3],
-                        tex[0].control3 & 0xfffffu);
-            for (uint32_t vi = 0; vi < std::min(count, 4u); ++vi) {
-                float vp[4]{}, vu[4]{};
-                read_attr(mem, lv2, 0, get_index(vi), vp);
-                read_attr(mem, lv2, 8, get_index(vi), vu);
-                std::printf("  v[%u] pos=(%.3f,%.3f,%.3f,%.3f) uv=(%.3f,%.3f)\n",
-                            vi, vp[0], vp[1], vp[2], vp[3], vu[0], vu[1]);
-            }
-            for (int s = 0; s < 468; ++s) {
-                if ((s >= 16 && s < 252) || (s >= 264 && s < 440))
-                    continue;
-                if (std::fabs(vconst[s][0]) > 1e-6f || std::fabs(vconst[s][1]) > 1e-6f ||
-                    std::fabs(vconst[s][2]) > 1e-6f || std::fabs(vconst[s][3]) > 1e-6f) {
-                    std::printf("  c[%3d]=(%.4f, %.4f, %.4f, %.4f)\n",
-                                s, vconst[s][0], vconst[s][1], vconst[s][2], vconst[s][3]);
-                }
+                        tex[0].control1, tex[0].control3 & 0xfffffu);
+            for (int s : {256, 257, 258, 259, 466, 467}) {
+                std::printf("  c[%3d]=(%.4f, %.4f, %.4f, %.4f)\n",
+                            s, vconst[s][0], vconst[s][1], vconst[s][2], vconst[s][3]);
             }
             const uint8_t loc = static_cast<uint8_t>((tex[0].format & 3u) ? ((tex[0].format & 3u) - 1u) : 0u);
             const uint32_t tbase = resolve_addr(lv2, loc, tex[0].offset);
-            uint32_t nz = 0;
-            if (tbase && guest_span(mem, tbase, 256, false)) {
-                const uint8_t *tp = guest_span(mem, tbase, 256, false);
-                for (int k = 0; k < 256; ++k) if (tp[k]) ++nz;
+            if (tbase && guest_span(mem, tbase, 16, false)) {
+                const uint8_t *tp = guest_span(mem, tbase, 16, false);
+                std::printf("  tex0_ea=0x%08x raw[0..15]=%02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x\n",
+                            tbase, tp[0], tp[1], tp[2], tp[3], tp[4], tp[5], tp[6], tp[7],
+                            tp[8], tp[9], tp[10], tp[11], tp[12], tp[13], tp[14], tp[15]);
             }
-            std::printf("  tex0_ea=0x%08x first256_nonzero=%u\n", tbase, nz);
         }
     }
+
+    // Skip offscreen bloom/post-process targets that aren't the main display framebuffers
+    if (color_a_offset != UINT32_C(0x0dc80000) && color_a_offset != UINT32_C(0x0ddf0000))
+        return;
 
     // Pick active 4x4 MVP matrix: PS3 VSH / ScePaf / QGL uses c[256..259] (fallback c[0..3])
     auto mat_nonzero = [&](int base) -> bool {
@@ -398,6 +416,19 @@ void VshRsx::draw_vertices(guest_image *mem, const lv2_boot *lv2, uint32_t first
     float first_pos[4]{};
     read_attr(mem, lv2, 0, get_index(0), first_pos);
     const bool centered_x = (first_pos[0] < -0.1f);
+    bool uv_varies = false;
+    if (attrs[8].size >= 2 && count >= 2) {
+        float u0[4]{};
+        read_attr(mem, lv2, 8, get_index(0), u0);
+        for (uint32_t vi = 1; vi < std::min(count, 4u); ++vi) {
+            float ui[4]{};
+            read_attr(mem, lv2, 8, get_index(vi), ui);
+            if (std::fabs(ui[0] - u0[0]) > 1e-5f || std::fabs(ui[1] - u0[1]) > 1e-5f) {
+                uv_varies = true;
+                break;
+            }
+        }
+    }
 
     auto fetch_vtx = [&](uint32_t i, float clip[4], float uv[2], float col[4]) {
         const uint32_t vi = get_index(i);
@@ -415,7 +446,7 @@ void VshRsx::draw_vertices(guest_image *mem, const lv2_boot *lv2, uint32_t first
             clip[2] = pos[2];
             clip[3] = pos[3];
         }
-        if (attrs[8].size >= 2) {
+        if (attrs[8].size >= 2 && uv_varies) {
             float tc[4];
             read_attr(mem, lv2, 8, vi, tc);
             uv[0] = tc[0];

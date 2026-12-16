@@ -149,6 +149,15 @@ struct lv2_boot {
         uint32_t size;
     } rsx_iomap[32];
     size_t rsx_iomap_count;
+    uint32_t cfg_event_queue_id;
+    uint32_t cfg_handle;
+    uint32_t cfg_next_listener;
+    uint32_t pad_listener_handle;
+    bool pad_connect_sent;
+    bool pad_connected;
+    uint16_t pad_btn2;
+    uint16_t pad_btn3;
+    uint32_t pad_read_count;
 };
 
 #define LV2_BOOT_MAIN_PPU_ID UINT32_C(0x01000000)

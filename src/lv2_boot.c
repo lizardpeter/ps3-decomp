@@ -1200,16 +1200,40 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         puts(" sys_config_open");
         if (!guest_span(memory, args[1], 4, true))
             return CELL_EFAULT;
-        guest_write(memory, args[1], 4, UINT32_C(0x51600001));
+        lv2->cfg_event_queue_id = (uint32_t)args[0];
+        lv2->cfg_handle = UINT32_C(0x51600001);
+        guest_write(memory, args[1], 4, lv2->cfg_handle);
         return 0;
     case 517:
         puts(" sys_config_close");
         return 0;
-    case 519:
-        puts(" sys_config_add_service_listener");
-        if (args[6] && guest_span(memory, args[6], 4, true))
-            guest_write(memory, args[6], 4, UINT32_C(0x51900001));
+    case 518: {
+        /* sys_config_get_service_event(cfg_handle, event_id, buf, size) */
+        const uint32_t buf = (uint32_t)args[2];
+        const uint32_t size = (uint32_t)args[3];
+        if (!buf || size < 0x28u || !guest_span(memory, buf, size, true))
+            return CELL_EFAULT;
+        for (uint32_t i = 0; i < size; ++i)
+            guest_write(memory, buf + i, 1, 0);
+        guest_write(memory, buf + 0x00u, 4, lv2->pad_listener_handle);
+        guest_write(memory, buf + 0x08u, 8, UINT64_C(0x52100001)); /* service_handle */
+        guest_write(memory, buf + 0x10u, 8, 0); /* port_no = 0 */
+        guest_write(memory, buf + 0x18u, 8, 0);
+        guest_write(memory, buf + 0x20u, 4, 0); /* extra payload len = 0 */
+        printf(" sys_config_get_service_event (ev=%" PRIu64 ", listener=0x%08" PRIx32 ")\n",
+               args[1], lv2->pad_listener_handle);
         return 0;
+    }
+    case 519: {
+        const uint32_t h = UINT32_C(0x51900001) + lv2->cfg_next_listener++;
+        printf(" sys_config_add_service_listener (svc=0x%016" PRIx64 " -> 0x%08" PRIx32 ")\n",
+               args[1], h);
+        if (args[6] && guest_span(memory, args[6], 4, true))
+            guest_write(memory, args[6], 4, h);
+        if (args[1] == UINT64_C(0x8000000000000001))
+            lv2->pad_listener_handle = h;
+        return 0;
+    }
     case 520:
         puts(" sys_config_remove_service_listener");
         return 0;
@@ -1349,11 +1373,64 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 119:
         printf(" sys_119 (0x%" PRIx64 ")\n", args[0]);
         return 0;
-    case 500: case 501: case 502: case 503: case 504:
+    case 500: {
+        /* sys_hid_manager_open(device_type, port_no, *handle) */
+        if (args[0] == 1 && args[1] == 0) {
+            if (!args[2] || !guest_span(memory, args[2], 4, true))
+                return CELL_EFAULT;
+            guest_write(memory, args[2], 4, 1);
+            lv2->pad_connected = true;
+            puts(" sys_hid_manager_open (DS3 port 0 -> handle 1)");
+            return 0;
+        }
+        return CELL_ENOENT;
+    }
+    case 502: {
+        /* sys_hid_manager_read(handle, packet_id, buf, size) */
+        const uint32_t buf = (uint32_t)args[2];
+        const uint32_t size = (uint32_t)args[3];
+        if (args[0] == 1 && buf && size >= 48u && guest_span(memory, buf, 48u, true)) {
+            for (uint32_t i = 0; i < 48u; ++i)
+                guest_write(memory, buf + i, 1, 0);
+            guest_write(memory, buf + 4u, 2, lv2->pad_btn2);
+            guest_write(memory, buf + 6u, 2, lv2->pad_btn3);
+            /* Analog sticks centered at 0x0080 */
+            guest_write(memory, buf + 8u, 2, 0x0080u);
+            guest_write(memory, buf + 10u, 2, 0x0080u);
+            guest_write(memory, buf + 12u, 2, 0x0080u);
+            guest_write(memory, buf + 14u, 2, 0x0080u);
+            /* Sixaxis sensors centered at 0x0200 */
+            guest_write(memory, buf + 40u, 2, 0x0200u);
+            guest_write(memory, buf + 42u, 2, 0x0200u);
+            guest_write(memory, buf + 44u, 2, 0x0200u);
+            guest_write(memory, buf + 46u, 2, 0x0200u);
+            ++lv2->pad_read_count;
+            if (lv2->pad_read_count <= 3u || lv2->pad_btn2 || lv2->pad_btn3)
+                printf(" [PAD] read #%u btn2=0x%04x btn3=0x%04x\n",
+                       lv2->pad_read_count, lv2->pad_btn2, lv2->pad_btn3);
+            return 48u;
+        }
+        return 0;
+    }
+    case 503: {
+        /* sys_hid_manager_ioctl(handle, cmd, buf, size) */
+        const uint32_t buf = (uint32_t)args[2];
+        const uint32_t size = (uint32_t)args[3];
+        if (buf && size > 0 && guest_span(memory, buf, size, true)) {
+            for (uint32_t i = 0; i < size; ++i)
+                guest_write(memory, buf + i, 1, 0);
+            if (args[0] == 1 && args[1] == 2 && size >= 4u)
+                guest_write(memory, buf, 4, UINT32_C(0x054C0268)); /* Sony DualShock 3 VID/PID */
+        }
+        return 0;
+    }
+    case 501: case 504:
     case 505: case 506: case 507: case 508: case 509:
-    case 510: case 511: case 512: case 513: case 514:
-        if (number < 510)
-            printf(" sys_hid_manager_%" PRIu64 "\n", number);
+        return 0;
+    case 510:
+        /* sys_hid_manager_check_focus() -> 1 (VSH has focus) */
+        return 1;
+    case 511: case 512: case 513: case 514:
         return 0;
     case 561:
         puts(" sys_av_561");
@@ -1565,6 +1642,19 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
             guest_write(memory, args[1], 4, 4096);
         if (args[2] && guest_span(memory, args[2], 8, true))
             guest_write(memory, args[2], 8, UINT64_C(10485760)); /* 40 GiB free */
+        return 0;
+    case 841:
+        puts(" sys_fs_get_mount_info_size");
+        if (args[0] && guest_span(memory, args[0], 8, true))
+            guest_write(memory, args[0], 8, 0);
+        return 0;
+    case 842:
+        puts(" sys_fs_get_mount_info");
+        if (args[2] && guest_span(memory, args[2], 8, true))
+            guest_write(memory, args[2], 8, 0);
+        return 0;
+    case 843: case 844:
+        printf(" sys_fs_%" PRIu64 "\n", number);
         return 0;
     case 862:
         puts(" sys_ss_media_id");

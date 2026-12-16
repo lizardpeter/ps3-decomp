@@ -18,11 +18,12 @@ MODULES = (
 BOOT_UTILITY = ("libfs_utility2", 0x08800000)
 BOOT_UTILITY_SHA256 = "bfc50fd50d6a79c140d8cc433e7fbfc90aad7b2b7850532525f461d5434c28b1"
 RELOCATION = struct.Struct(">QHBBIQ")
+ADDR64 = 38
 ADDR16_LO_DS = 57
 
 
 def ds_relocations(prx, base):
-    """Extend the pinned SDK's common relocation pass with the low DS form."""
+    """Extend the pinned SDK's common relocation pass with ADDR64 and the low DS form."""
     offset, length = prx.rela
     source = prx.data
     records = source[offset:offset + length]
@@ -30,8 +31,9 @@ def ds_relocations(prx, base):
         raise ValueError("truncated PRX relocation section")
     common = bytearray()
     ds = {}
+    addr64 = {}
     touched = set()
-    widths = {1: 4, 4: 2, 5: 2, 6: 2, 44: 8, ADDR16_LO_DS: 2}
+    widths = {1: 4, 4: 2, 5: 2, 6: 2, ADDR64: 8, 44: 8, ADDR16_LO_DS: 2}
     for position in range(0, len(records), RELOCATION.size):
         target, _, value_index, address_index, kind, addend = RELOCATION.unpack_from(records, position)
         width = widths.get(kind)
@@ -48,6 +50,10 @@ def ds_relocations(prx, base):
         if locations & touched:
             raise ValueError(f"overlapping PRX relocation at {target:#x}")
         touched.update(locations)
+        if kind == ADDR64:
+            value = (addend + (0 if value_index == 0xff else base + prx.loads[value_index][1])) & 0xffffffffffffffff
+            addr64[target] = value
+            continue
         if kind != ADDR16_LO_DS:
             common.extend(records[position:position + RELOCATION.size])
             continue
@@ -62,13 +68,18 @@ def ds_relocations(prx, base):
         image, counts = prx.build_image(base)
     finally:
         prx.data, prx.rela = source, (offset, length)
-    if not ds:
+    if not ds and not addr64:
         return image, counts
     fixed = bytearray(image)
     for target, bits in ds.items():
         original, = struct.unpack_from(">H", image, target)
         struct.pack_into(">H", fixed, target, bits | (original & 3))
-    counts[ADDR16_LO_DS] = len(ds)
+    for target, value in addr64.items():
+        struct.pack_into(">Q", fixed, target, value)
+    if ds:
+        counts[ADDR16_LO_DS] = len(ds)
+    if addr64:
+        counts[ADDR64] = len(addr64)
     return bytes(fixed), counts
 
 

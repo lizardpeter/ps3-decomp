@@ -1032,11 +1032,46 @@ static void dispatch(Dispatch *state, uint32_t address)
         active = state;
         auto rsx = std::make_unique<VshRsx>();
         uint64_t vblank = 0;
-        uint32_t get = 0;
+        uint32_t flip_count = 0;
         uint32_t fifo_kicks = 0;
         uint32_t sem_offset = 0;
         uint32_t call_ret = 0;
         bool in_call = false;
+        struct PadScriptEntry {
+            uint32_t start_flip;
+            uint32_t end_flip;
+            uint16_t btn2;
+            uint16_t btn3;
+        };
+        std::vector<PadScriptEntry> pad_script;
+        if (const char *inp = std::getenv("PS3_VSH_INPUT"); inp && *inp) {
+            const char *p = inp;
+            while (*p) {
+                char *colon = nullptr;
+                unsigned long f = std::strtoul(p, &colon, 10);
+                if (!colon || *colon != ':')
+                    break;
+                p = colon + 1;
+                const char *end = p;
+                while (*end && *end != ',')
+                    ++end;
+                std::string btn(p, static_cast<size_t>(end - p));
+                uint16_t b2 = 0, b3 = 0;
+                if (btn == "cross" || btn == "x") b3 = 0x0040u;
+                else if (btn == "circle" || btn == "o") b3 = 0x0020u;
+                else if (btn == "triangle") b3 = 0x0010u;
+                else if (btn == "square") b3 = 0x0080u;
+                else if (btn == "up") b2 = 0x0010u;
+                else if (btn == "right") b2 = 0x0020u;
+                else if (btn == "down") b2 = 0x0040u;
+                else if (btn == "left") b2 = 0x0080u;
+                else if (btn == "start") b2 = 0x0008u;
+                else if (btn == "select") b2 = 0x0001u;
+                if (b2 || b3)
+                    pad_script.push_back({static_cast<uint32_t>(f), static_cast<uint32_t>(f + 6u), b2, b3});
+                p = (*end == ',') ? (end + 1) : end;
+            }
+        }
         auto io_to_ea = [state](uint32_t io) -> uint32_t {
             for (size_t i = 0; i < state->lv2->rsx_iomap_count; ++i) {
                 const auto &m = state->lv2->rsx_iomap[i];
@@ -1050,6 +1085,38 @@ static void dispatch(Dispatch *state, uint32_t address)
             std::unique_lock lock(state->execution);
             if (state->shutting_down)
                 break;
+            if (!state->lv2->pad_connect_sent &&
+                state->lv2->pad_listener_handle != 0 &&
+                state->lv2->cfg_event_queue_id != 0) {
+                state->lv2->pad_connect_sent = true;
+                const uint32_t cfg_qid = state->lv2->cfg_event_queue_id;
+                const EventMessage pad_msg{
+                    UINT64_C(1), /* SYS_CONFIG_EVENT_SOURCE_SERVICE */
+                    static_cast<uint64_t>(state->lv2->cfg_handle),
+                    (UINT64_C(1) << 32) | UINT64_C(1), /* SERVICE_ADDED, event_id=1 */
+                    (static_cast<uint64_t>(state->lv2->pad_listener_handle) << 32) | UINT64_C(0x28)
+                };
+                std::printf("[PAD] delivering DualShock 3 port 0 connect event on eq 0x%08" PRIx32 " (listener=0x%08" PRIx32 ")\n",
+                            cfg_qid, state->lv2->pad_listener_handle);
+                std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> cfg_waiters;
+                const auto cfg_end = waiters_for(WaitKind::event_queue, cfg_qid, false, cfg_waiters);
+                if (cfg_end != cfg_waiters.begin()) {
+                    cfg_waiters[0]->received_event = pad_msg;
+                    cfg_waiters[0]->waiting = WaitKind::none;
+                    state->changed.notify_all();
+                } else {
+                    state->event_queues[cfg_qid].push_back(pad_msg);
+                }
+            }
+            uint16_t b2 = 0, b3 = 0;
+            for (const auto &e : pad_script) {
+                if (flip_count >= e.start_flip && flip_count < e.end_flip) {
+                    b2 |= e.btn2;
+                    b3 |= e.btn3;
+                }
+            }
+            state->lv2->pad_btn2 = b2;
+            state->lv2->pad_btn3 = b3;
             const uint32_t qid = state->lv2->rsx_event_queue_id;
             if (!qid)
                 continue;
@@ -1120,6 +1187,7 @@ static void dispatch(Dispatch *state, uint32_t address)
                                 ++labels;
                             } else if (method == 0xe924u || method == 0x3feacu || (method == 0x0100u && arg == 0x3feadu)) {
                                 flipped = true;
+                                ++flip_count;
                                 rsx->on_flip(state->memory, method == 0xe924u ? arg : 0u, "work/rsx_frame.ppm");
                             } else {
                                 if (method == 0x1d94u)
