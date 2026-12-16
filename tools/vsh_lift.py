@@ -189,7 +189,7 @@ KNOWN_PRX = {
                                    20000),
     "sysconf_plugin.elf": ("sysconf_plugin", "/dev_flash/vsh/module/sysconf_plugin.sprx",
                            0x0b000000, "89f2f34dd8aebdc951bd4506eba0b66f8284925d544f1825dc2c434fe266659b",
-                           250000),
+                           400000),
     "libtiffdec.elf": ("libtiffdec", "/dev_flash/sys/internal/libtiffdec.sprx",
                        0x0b300000, "85a777333f794d386133893201ec67edef6c879cd50db7fb44ae7e3377cc3891",
                        30000),

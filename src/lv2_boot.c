@@ -1255,7 +1255,7 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         printf(" sys_bt_%" PRIu64 "\n", number);
         return 0;
     case 600:
-        puts(" sys_storage_open");
+        printf(" sys_storage_open (dev=0x%" PRIx64 ", out=0x%" PRIx64 ")\n", args[0], args[2]);
         if (args[2] && guest_span(memory, args[2], 4, true))
             guest_write(memory, args[2], 4, UINT32_C(0x60000001));
         return 0;
@@ -1293,10 +1293,13 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         return 0;
     case 609: {
         printf(" sys_storage_get_device_info (dev=0x%" PRIx64 ")\n", args[0]);
-        uint8_t *info = guest_span(memory, args[1], 0x50, true);
+        const uint32_t part = (uint32_t)((args[0] >> 32) & 0xffu);
+        if ((args[0] & UINT64_C(0xff000000ffffffff)) == UINT64_C(0x0100000000000007) && part >= 3)
+            return CELL_ENOENT;
+        uint8_t *info = guest_span(memory, args[1], 0x40, true);
         if (!info)
             return CELL_EFAULT;
-        memset(info, 0, 0x50);
+        memset(info, 0, 0x40);
         memcpy(info, "PS3_HDD", 7);
         guest_write(memory, args[1] + 0x28, 8, UINT64_C(0x04000000)); /* 32 GiB @ 512B */
         guest_write(memory, args[1] + 0x30, 4, 512);                  /* sector size */

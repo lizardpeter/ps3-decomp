@@ -1007,6 +1007,12 @@ static void run_lifted(ppu_context *ctx, uint32_t address)
 extern "C" void ps3_indirect_call(ppu_context *ctx)
 {
     const auto target = static_cast<uint32_t>(ctx->ctr);
+    // Host-directory-backed /dev_hdd0 has no raw UFS2 superblock for fsck_ufs
+    if (target == 0x08f10e4cu || target == 0x08f11060u) {
+        std::printf("  [VSH] libfs_utility_init fsck_ufs (0x%08" PRIx32 ") -> clean (0)\n", target);
+        ctx->gpr[3] = 0;
+        return;
+    }
     if (current != &active->main || ctx->cia != 0x10658) {
         ps3_indirect_call_to(ctx, target);
         return;
