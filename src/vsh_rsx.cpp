@@ -383,10 +383,26 @@ void VshRsx::raster_tri(guest_image *mem, const lv2_boot *lv2,
                     const float v = w0 * uv0[1] + w1 * uv1[1] + w2 * uv2[1];
                     float tc[4];
                     sample_tex0(mem, lv2, u, v, tc);
-                    r *= tc[0];
-                    g *= tc[1];
-                    b *= tc[2];
-                    a *= tc[3];
+                    const bool is_icon_normal_map = (last_const_slot < 460 &&
+                        (((tex[0].format >> 8) & 0xffu) == 0x85u) &&
+                        tex[0].control1 == 0x0000aa1bu && tw == 128u && th == 128u);
+                    if (is_icon_normal_map) {
+                        /* icontex.qrc stores tangent-space normals in RGB + mask in A: shade as PS3 white/silver icon */
+                        const float nx = tc[0] * 2.0f - 1.0f;
+                        const float ny = tc[1] * 2.0f - 1.0f;
+                        const float nz = tc[2] * 2.0f - 1.0f;
+                        const float ndotl = std::clamp(nx * -0.35f + ny * 0.45f + nz * 0.82f, 0.0f, 1.0f);
+                        const float shade = std::clamp(0.72f + 0.28f * ndotl, 0.0f, 1.0f);
+                        r *= shade;
+                        g *= shade;
+                        b *= shade;
+                        a *= tc[3];
+                    } else {
+                        r *= tc[0];
+                        g *= tc[1];
+                        b *= tc[2];
+                        a *= tc[3];
+                    }
                 }
             }
 
@@ -397,10 +413,20 @@ void VshRsx::raster_tri(guest_image *mem, const lv2_boot *lv2,
                 const float dr = ((dst >> 16) & 0xffu) / 255.0f;
                 const float dg = ((dst >> 8) & 0xffu) / 255.0f;
                 const float db = (dst & 0xffu) / 255.0f;
-                const float ia = 1.0f - std::clamp(a, 0.0f, 1.0f);
-                r = r * a + dr * ia;
-                g = g * a + dg * ia;
-                b = b * a + db * ia;
+                const float ca = std::clamp(a, 0.0f, 1.0f);
+                const uint32_t sf_code = blend_sfactor & 0xffffu;
+                const uint32_t df_code = blend_dfactor & 0xffffu;
+                const float sf = (sf_code == 0u) ? 0.0f
+                               : (sf_code == 1u) ? 1.0f
+                               : (sf_code == 0x0303u) ? (1.0f - ca)
+                               : ca;
+                const float df = (df_code == 0u) ? 0.0f
+                               : (df_code == 1u) ? 1.0f
+                               : (df_code == 0x0302u) ? ca
+                               : (1.0f - ca);
+                r = r * sf + dr * df;
+                g = g * sf + dg * df;
+                b = b * sf + db * df;
             }
             const uint32_t out_px = 0xff000000u | (static_cast<uint32_t>(clamp_u8(r)) << 16)
                                                 | (static_cast<uint32_t>(clamp_u8(g)) << 8)
@@ -423,7 +449,7 @@ static bool should_render_frame(uint32_t f)
         return e ? static_cast<uint32_t>(std::atoi(e)) : 0u;
     }();
     if (min_dump)
-        return f >= min_dump && (f % 30u) == 0;
+        return f >= min_dump && (f % 10u) == 0;
     return f == 18 || (f % 30u) == 0;
 }
 

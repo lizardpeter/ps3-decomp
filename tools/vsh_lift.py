@@ -1121,15 +1121,13 @@ def main():
     table_blob = code[table_pos + 1:]
 
     buckets = {}
-    func_chunks = re.split(r'(?m)^(?=void func_[0-9A-F]{8}\()', funcs_blob)
-    for chunk in func_chunks:
+    for idx_c, chunk in enumerate(funcs_blob.split("\nvoid func_")):
+        if idx_c > 0:
+            chunk = "void func_" + chunk
         chunk = chunk.strip()
-        if not chunk:
+        if not chunk or not chunk.startswith("void func_"):
             continue
-        m = re.match(r'void func_([0-9A-F]{8})\(', chunk)
-        if not m:
-            continue
-        bucket = int(m.group(1), 16) >> 18
+        bucket = int(chunk[10:18], 16) >> 18
         buckets.setdefault(bucket, []).append(chunk)
 
     manifest = []
