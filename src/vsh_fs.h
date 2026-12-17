@@ -26,6 +26,8 @@ public:
     uint32_t stat_path(guest_image *memory, uint64_t path, uint64_t out);
     uint32_t fstat_file(guest_image *memory, uint32_t fd, uint64_t out);
     uint32_t make_directory(guest_image *memory, uint64_t path, uint32_t mode);
+    uint32_t rename_path(guest_image *memory, uint64_t from, uint64_t to);
+    uint32_t remove_directory(guest_image *memory, uint64_t path);
     uint32_t unlink_path(guest_image *memory, uint64_t path);
     uint32_t lseek_file(guest_image *memory, uint32_t fd, int64_t offset, uint32_t whence,
                         uint64_t out);

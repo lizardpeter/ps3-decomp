@@ -153,8 +153,12 @@ struct lv2_boot {
     uint32_t cfg_handle;
     uint32_t cfg_next_listener;
     uint32_t pad_listener_handle;
+    uint32_t bt_hid_listeners[4];
+    uint32_t bt_hid_listener_count;
+    uint32_t bt_hid_sent_count;
     bool pad_connect_sent;
     bool pad_connected;
+    uint16_t pad_btn0;
     uint16_t pad_btn2;
     uint16_t pad_btn3;
     uint32_t pad_read_count;

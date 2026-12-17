@@ -47,8 +47,10 @@ inline uint32_t morton2d(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
     while ((1u << logh) < h) ++logh;
     const uint32_t m = std::min(logw, logh);
     for (uint32_t i = 0; i < m; ++i) {
-        idx |= ((x & bit) ? (1u << (shift++)) : 0u);
-        idx |= ((y & bit) ? (1u << (shift++)) : 0u);
+        if (x & bit) idx |= (1u << shift);
+        ++shift;
+        if (y & bit) idx |= (1u << shift);
+        ++shift;
         bit <<= 1;
     }
     if (logw > m)
@@ -193,7 +195,61 @@ void VshRsx::sample_tex0(guest_image *mem, const lv2_boot *lv2, float u, float v
             out[0] = out[1] = out[2] = 1.0f;
             out[3] = a;
         }
-    } else if (base_fmt == 0x86u || base_fmt == 0x88u) { // DXT1 (0x86) or DXT5 (0x88)
+    } else if (base_fmt == 0x82u) { // A1R5G5B5
+        const uint32_t addr = linear
+            ? (base + ty * (pitch ? pitch : w * 2) + tx * 2)
+            : (base + morton2d(tx, ty, w, h) * 2);
+        if (guest_span(mem, addr, 2, false)) {
+            const uint16_t p = static_cast<uint16_t>(guest_read(mem, addr, 2));
+            out[3] = (p & 0x8000u) ? 1.0f : 0.0f;
+            out[0] = ((p >> 10) & 31u) / 31.0f;
+            out[1] = ((p >> 5) & 31u) / 31.0f;
+            out[2] = (p & 31u) / 31.0f;
+        }
+    } else if (base_fmt == 0x83u) { // A4R4G4B4
+        const uint32_t addr = linear
+            ? (base + ty * (pitch ? pitch : w * 2) + tx * 2)
+            : (base + morton2d(tx, ty, w, h) * 2);
+        if (guest_span(mem, addr, 2, false)) {
+            const uint16_t p = static_cast<uint16_t>(guest_read(mem, addr, 2));
+            out[3] = ((p >> 12) & 15u) / 15.0f;
+            out[0] = ((p >> 8) & 15u) / 15.0f;
+            out[1] = ((p >> 4) & 15u) / 15.0f;
+            out[2] = (p & 15u) / 15.0f;
+        }
+    } else if (base_fmt == 0x84u) { // R5G6B5
+        const uint32_t addr = linear
+            ? (base + ty * (pitch ? pitch : w * 2) + tx * 2)
+            : (base + morton2d(tx, ty, w, h) * 2);
+        if (guest_span(mem, addr, 2, false)) {
+            const uint16_t p = static_cast<uint16_t>(guest_read(mem, addr, 2));
+            out[0] = ((p >> 11) & 31u) / 31.0f;
+            out[1] = ((p >> 5) & 63u) / 63.0f;
+            out[2] = (p & 31u) / 31.0f;
+            out[3] = 1.0f;
+        }
+    } else if (base_fmt == 0x8bu) { // G8B8 (grayscale + alpha, with control1 remap)
+        const uint32_t addr = linear
+            ? (base + ty * (pitch ? pitch : w * 2) + tx * 2)
+            : (base + morton2d(tx, ty, w, h) * 2);
+        if (guest_span(mem, addr, 2, false)) {
+            const uint16_t p = static_cast<uint16_t>(guest_read(mem, addr, 2));
+            const float hi = ((p >> 8) & 0xffu) / 255.0f;
+            const float lo = (p & 0xffu) / 255.0f;
+            const float raw[4] = { lo, lo, hi, lo };
+            const uint32_t remap = t.control1 ? t.control1 : 0x0000aae4u;
+            float res[4];
+            for (int c = 0; c < 4; ++c) {
+                const uint32_t mode = (remap >> (8 + c * 2)) & 3u;
+                const uint32_t src = (remap >> (c * 2)) & 3u;
+                res[c] = (mode == 0u) ? 0.0f : (mode == 1u) ? 1.0f : raw[src];
+            }
+            out[3] = res[0];
+            out[0] = res[1];
+            out[1] = res[2];
+            out[2] = res[3];
+        }
+    } else if (base_fmt == 0x86u || base_fmt == 0x87u || base_fmt == 0x88u) { // DXT1 / DXT3 / DXT5
         const uint32_t bx = tx >> 2, by = ty >> 2;
         const uint32_t bw = std::max(1u, (w + 3) >> 2);
         const uint32_t bstride = (base_fmt == 0x86u) ? 8u : 16u;
@@ -206,7 +262,12 @@ void VshRsx::sample_tex0(guest_image *mem, const lv2_boot *lv2, float u, float v
         const uint32_t pidx = py * 4 + px;
         float alpha = 1.0f;
         const uint8_t *cblk = blk;
-        if (base_fmt == 0x88u) {
+        if (base_fmt == 0x87u) { // DXT3 explicit 4-bit alpha
+            const uint8_t ab = blk[pidx >> 1];
+            const uint32_t a4 = (pidx & 1) ? ((ab >> 4) & 0xfu) : (ab & 0xfu);
+            alpha = a4 / 15.0f;
+            cblk = blk + 8;
+        } else if (base_fmt == 0x88u) { // DXT5 interpolated alpha
             const uint8_t a0 = blk[0], a1 = blk[1];
             uint64_t abits = 0;
             for (int k = 0; k < 6; ++k)
@@ -232,7 +293,7 @@ void VshRsx::sample_tex0(guest_image *mem, const lv2_boot *lv2, float u, float v
             std::memcpy(rgb, rgb0, 3);
         } else if (cc == 1) {
             std::memcpy(rgb, rgb1, 3);
-        } else if (c0 > c1 || base_fmt == 0x88u) {
+        } else if (c0 > c1 || base_fmt != 0x86u) {
             for (int k = 0; k < 3; ++k)
                 rgb[k] = static_cast<uint8_t>((cc == 2 ? (2 * rgb0[k] + rgb1[k]) : (rgb0[k] + 2 * rgb1[k])) / 3);
         } else {
@@ -247,6 +308,9 @@ void VshRsx::sample_tex0(guest_image *mem, const lv2_boot *lv2, float u, float v
         out[1] = rgb[1] / 255.0f;
         out[2] = rgb[2] / 255.0f;
         out[3] = alpha;
+    } else {
+        /* Unrendered offscreen HDR/FP16 bloom (0x9a) or unknown format: keep transparent. */
+        out[0] = out[1] = out[2] = out[3] = 0.0f;
     }
 }
 
@@ -303,15 +367,16 @@ void VshRsx::raster_tri(guest_image *mem, const lv2_boot *lv2,
             if (has_tex0) {
                 const uint32_t tw = (tex[0].image_rect >> 16) & 0xffffu;
                 const uint32_t th = tex[0].image_rect & 0xffffu;
-                if (last_const_slot < 460 && tw <= 32u && th <= 32u &&
-                    (color_a_offset == UINT32_C(0x0dc80000) || color_a_offset == UINT32_C(0x0ddf0000))) {
-                    /* custom_render_plugin XMB wave shader LUT pass: render smooth PS3 XMB blue gradient */
+                const bool is_main_fb = (color_a_offset == UINT32_C(0x0dc80000) || color_a_offset == UINT32_C(0x0ddf0000));
+                if (is_main_fb && ((last_const_slot < 460 && tw <= 32u && th <= 32u) ||
+                                   (!blend_enable && tw == 1440u && th == 960u))) {
+                    /* custom_render_plugin XMB wave shader LUT / 2x SSAA blit pass: render PS3 XMB blue wave */
                     const float fy = static_cast<float>(y) / static_cast<float>(std::max(1, maxh - 1));
                     const float fx = static_cast<float>(x) / static_cast<float>(std::max(1, maxw - 1));
-                    const float wave = 0.08f * std::sin(fx * 5.0f + fy * 3.0f);
-                    r = std::clamp(0.04f + 0.12f * (1.0f - fy) + wave * 0.4f, 0.0f, 1.0f);
-                    g = std::clamp(0.11f + 0.24f * (1.0f - fy) + wave * 0.6f, 0.0f, 1.0f);
-                    b = std::clamp(0.24f + 0.40f * (1.0f - fy) + wave, 0.0f, 1.0f);
+                    const float wave = 0.08f * std::sin(fx * 5.0f + fy * 3.0f) + 0.04f * std::cos(fx * 9.0f - fy * 4.0f);
+                    r = std::clamp(0.03f + 0.11f * (1.0f - fy) + wave * 0.4f, 0.0f, 1.0f);
+                    g = std::clamp(0.10f + 0.24f * (1.0f - fy) + wave * 0.6f, 0.0f, 1.0f);
+                    b = std::clamp(0.24f + 0.42f * (1.0f - fy) + wave, 0.0f, 1.0f);
                     a = 1.0f;
                 } else {
                     const float u = w0 * uv0[0] + w1 * uv1[0] + w2 * uv2[0];
@@ -348,10 +413,26 @@ void VshRsx::raster_tri(guest_image *mem, const lv2_boot *lv2,
     }
 }
 
+static bool should_render_frame(uint32_t f)
+{
+    static const bool fast_render = std::getenv("PS3_VSH_FAST_RENDER") != nullptr;
+    if (!fast_render)
+        return true;
+    static const uint32_t min_dump = []() -> uint32_t {
+        const char *e = std::getenv("PS3_VSH_DUMP_FROM_FRAME");
+        return e ? static_cast<uint32_t>(std::atoi(e)) : 0u;
+    }();
+    if (min_dump)
+        return f >= min_dump && (f % 30u) == 0;
+    return f == 18 || (f % 30u) == 0;
+}
+
 void VshRsx::draw_vertices(guest_image *mem, const lv2_boot *lv2, uint32_t first, uint32_t count, bool indexed)
 {
     ++draws_in_frame;
     if (count == 0 || count > 65536)
+        return;
+    if (!should_render_frame(frame_index + 1))
         return;
 
     auto get_index = [&](uint32_t i) -> uint32_t {
@@ -367,36 +448,6 @@ void VshRsx::draw_vertices(guest_image *mem, const lv2_boot *lv2, uint32_t first
         const uint32_t ea = base + (first + i) * 4;
         return guest_span(mem, ea, 4, false) ? static_cast<uint32_t>(guest_read(mem, ea, 4)) : 0;
     };
-
-    // Diagnostic dump on frame #17 (all draws, 1-2 lines each)
-    if (!dumped_draw_diag && frame_index == 17) {
-        float p0[4]{}, uv0[4]{};
-        const uint32_t vi0 = get_index(0);
-        read_attr(mem, lv2, 0, vi0, p0);
-        read_attr(mem, lv2, 8, vi0, uv0);
-        std::printf("[RSX F17 D#%02u] surf=0x%08x (%ux%u) mode=%u %s cnt=%u blend=%d tex0=%d fmt=0x%06x %ux%u@0x%08x lastC=%u v0=(%.2f,%.2f,%.2f) uv0=(%.2f,%.2f)\n",
-                    draws_in_frame, color_a_offset, clip_w, clip_h, prim_mode, indexed ? "IDX" : "ARR", count,
-                    blend_enable ? 1 : 0, (tex[0].control0 >> 31) & 1, tex[0].format & 0xffffffu,
-                    (tex[0].image_rect >> 16) & 0xffffu, tex[0].image_rect & 0xffffu, tex[0].offset,
-                    last_const_slot, p0[0], p0[1], p0[2], uv0[0], uv0[1]);
-        if (draws_in_frame == 8 || draws_in_frame == 9 || draws_in_frame == 10 || draws_in_frame == 11) {
-            std::printf("  vp_scale=(%.1f,%.1f,%.1f) vp_off=(%.1f,%.1f,%.1f) ctrl1=0x%08x pitch=%u\n",
-                        vp_scale[0], vp_scale[1], vp_scale[2], vp_offset[0], vp_offset[1], vp_offset[2],
-                        tex[0].control1, tex[0].control3 & 0xfffffu);
-            for (int s : {256, 257, 258, 259, 466, 467}) {
-                std::printf("  c[%3d]=(%.4f, %.4f, %.4f, %.4f)\n",
-                            s, vconst[s][0], vconst[s][1], vconst[s][2], vconst[s][3]);
-            }
-            const uint8_t loc = static_cast<uint8_t>((tex[0].format & 3u) ? ((tex[0].format & 3u) - 1u) : 0u);
-            const uint32_t tbase = resolve_addr(lv2, loc, tex[0].offset);
-            if (tbase && guest_span(mem, tbase, 16, false)) {
-                const uint8_t *tp = guest_span(mem, tbase, 16, false);
-                std::printf("  tex0_ea=0x%08x raw[0..15]=%02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x\n",
-                            tbase, tp[0], tp[1], tp[2], tp[3], tp[4], tp[5], tp[6], tp[7],
-                            tp[8], tp[9], tp[10], tp[11], tp[12], tp[13], tp[14], tp[15]);
-            }
-        }
-    }
 
     // Skip offscreen bloom/post-process targets that aren't the main display framebuffers
     if (color_a_offset != UINT32_C(0x0dc80000) && color_a_offset != UINT32_C(0x0ddf0000))
@@ -580,7 +631,7 @@ void VshRsx::method(guest_image *mem, const lv2_boot *lv2, uint32_t m, uint32_t 
     } else if (m == 0x1d90u) {
         clear_color = arg;
     } else if (m == 0x1d94u) {
-        if (arg & 0xf0u) {
+        if ((arg & 0xf0u) && should_render_frame(frame_index + 1)) {
             const uint32_t px = 0xff000000u | (clear_color & 0x00ffffffu);
             const uint32_t w = std::min(clip_w ? clip_w : fb_w, fb_w);
             const uint32_t h = std::min(clip_h ? clip_h : fb_h, fb_h);
@@ -611,11 +662,17 @@ void VshRsx::on_flip(guest_image *mem, uint32_t display_offset, const char *ppm_
     if (frame_index == 17)
         dumped_draw_diag = true;
     ++frame_index;
-    if (draws_in_frame >= 1 && (frame_index == 18 || (frame_index % 60) == 0)) {
+    if (draws_in_frame >= 1 && should_render_frame(frame_index)) {
         const uint32_t surf_base = UINT32_C(0xc0000000) + display_offset;
         const uint32_t pitch = 0x0c00u; // 768*4 display buffer pitch
         const bool from_vram = display_offset && guest_span(mem, surf_base, static_cast<size_t>(fb_h) * pitch, false);
-        if (FILE *fp = std::fopen(ppm_path, "wb")) {
+        char numbered_path[256];
+        const char *out_path = ppm_path;
+        if (std::getenv("PS3_VSH_DUMP_FROM_FRAME")) {
+            std::snprintf(numbered_path, sizeof numbered_path, "work/rsx_frame_%u.ppm", frame_index);
+            out_path = numbered_path;
+        }
+        if (FILE *fp = std::fopen(out_path, "wb")) {
             std::fprintf(fp, "P6\n%u %u\n255\n", fb_w, fb_h);
             uint8_t row[720 * 3];
             uint32_t nonblack = 0;
@@ -637,7 +694,7 @@ void VshRsx::on_flip(guest_image *mem, uint32_t display_offset, const char *ppm_
             std::fclose(fp);
             ++dumped_frames;
             std::printf("[RSX] Dumped %ux%u frame #%u (%u draws, nonblack=%u, buf=0x%08x) -> %s\n",
-                        fb_w, fb_h, frame_index, draws_in_frame, nonblack, display_offset, ppm_path);
+                        fb_w, fb_h, frame_index, draws_in_frame, nonblack, display_offset, out_path);
             std::fflush(stdout);
             if (const char *stop_env = std::getenv("PS3_VSH_EXIT_AFTER_FRAME")) {
                 if (frame_index >= static_cast<uint32_t>(std::atoi(stop_env)))

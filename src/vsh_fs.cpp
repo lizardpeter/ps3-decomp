@@ -469,6 +469,51 @@ try {
     return file_error(error.code());
 }
 
+uint32_t VshFs::rename_path(guest_image *memory, uint64_t from_addr, uint64_t to_addr)
+try {
+    std::string from_path, to_path;
+    if (const auto result = read_guest_string(memory, from_addr, from_path))
+        return result;
+    if (const auto result = read_guest_string(memory, to_addr, to_path))
+        return result;
+    std::printf("LV2 812 sys_fs_rename %s -> %s\n", from_path.c_str(), to_path.c_str());
+    ResolvedPath from_res, to_res;
+    if (const auto result = resolve_path(from_path, false, from_res))
+        return result;
+    if (const auto result = resolve_path(to_path, true, to_res))
+        return result;
+    if (!from_res.writable || !to_res.writable)
+        return access_denied;
+    std::error_code error;
+    fs::rename(from_res.host, to_res.host, error);
+    return error ? file_error(error) : 0;
+} catch (const fs::filesystem_error &error) {
+    return file_error(error.code());
+}
+
+uint32_t VshFs::remove_directory(guest_image *memory, uint64_t address)
+try {
+    std::string path;
+    if (const auto result = read_guest_string(memory, address, path))
+        return result;
+    std::printf("LV2 813 sys_fs_rmdir %s\n", path.c_str());
+    ResolvedPath resolved;
+    if (const auto result = resolve_path(path, false, resolved))
+        return result;
+    if (!resolved.writable)
+        return access_denied;
+    std::error_code error;
+    if (!fs::exists(resolved.host, error))
+        return no_entry;
+    if (!fs::is_directory(resolved.host, error))
+        return not_directory;
+    if (!fs::remove(resolved.host, error))
+        return error ? file_error(error) : no_entry;
+    return 0;
+} catch (const fs::filesystem_error &error) {
+    return file_error(error.code());
+}
+
 uint32_t VshFs::unlink_path(guest_image *memory, uint64_t address)
 try {
     std::string path;

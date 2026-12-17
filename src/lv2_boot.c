@@ -1215,6 +1215,23 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
             return CELL_EFAULT;
         for (uint32_t i = 0; i < size; ++i)
             guest_write(memory, buf + i, 1, 0);
+        if (args[1] >= 2u && args[1] < 2u + lv2->bt_hid_listener_count) {
+            const uint32_t lh = lv2->bt_hid_listeners[args[1] - 2u];
+            guest_write(memory, buf + 0x00u, 4, lh);
+            guest_write(memory, buf + 0x08u, 8, UINT64_C(0x52100002)); /* service_handle */
+            guest_write(memory, buf + 0x10u, 8, UINT64_C(1));          /* user_id != 0x12 */
+            guest_write(memory, buf + 0x18u, 8, UINT64_C(0x001122334455)); /* BT MAC / device_id */
+            if (size >= 0x42u) {
+                guest_write(memory, buf + 0x20u, 4, 0x1Au); /* extra payload len = 26 */
+                guest_write(memory, buf + 0x28u + 0x00u, 1, 1u);     /* event = added */
+                guest_write(memory, buf + 0x28u + 0x01u, 1, 4u);     /* controller type */
+                guest_write(memory, buf + 0x28u + 0x0Au, 2, 0x054Cu); /* Sony VID */
+                guest_write(memory, buf + 0x28u + 0x0Cu, 2, 0x0268u); /* DualShock 3 PID */
+            }
+            printf(" sys_config_get_service_event (ev=%" PRIu64 ", bt_hid listener=0x%08" PRIx32 ")\n",
+                   args[1], lh);
+            return 0;
+        }
         guest_write(memory, buf + 0x00u, 4, lv2->pad_listener_handle);
         guest_write(memory, buf + 0x08u, 8, UINT64_C(0x52100001)); /* service_handle */
         guest_write(memory, buf + 0x10u, 8, 0); /* port_no = 0 */
@@ -1232,6 +1249,8 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
             guest_write(memory, args[6], 4, h);
         if (args[1] == UINT64_C(0x8000000000000001))
             lv2->pad_listener_handle = h;
+        else if (args[1] == UINT64_C(0x0000000000000011) && lv2->bt_hid_listener_count < 4u)
+            lv2->bt_hid_listeners[lv2->bt_hid_listener_count++] = h;
         return 0;
     }
     case 520:
@@ -1375,12 +1394,13 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         return 0;
     case 500: {
         /* sys_hid_manager_open(device_type, port_no, *handle) */
-        if (args[0] == 1 && args[1] == 0) {
+        if (args[0] == 1 && args[1] < 8) {
             if (!args[2] || !guest_span(memory, args[2], 4, true))
                 return CELL_EFAULT;
-            guest_write(memory, args[2], 4, 1);
+            const uint32_t handle = 1u + (uint32_t)args[1];
+            guest_write(memory, args[2], 4, handle);
             lv2->pad_connected = true;
-            puts(" sys_hid_manager_open (DS3 port 0 -> handle 1)");
+            printf(" sys_hid_manager_open (DS3 port %" PRIu64 " -> handle %u)\n", args[1], handle);
             return 0;
         }
         return CELL_ENOENT;
@@ -1389,9 +1409,11 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         /* sys_hid_manager_read(handle, packet_id, buf, size) */
         const uint32_t buf = (uint32_t)args[2];
         const uint32_t size = (uint32_t)args[3];
-        if (args[0] == 1 && buf && size >= 48u && guest_span(memory, buf, 48u, true)) {
+        if (args[0] >= 1 && args[0] <= 8 && buf && size >= 48u && guest_span(memory, buf, 48u, true)) {
             for (uint32_t i = 0; i < 48u; ++i)
                 guest_write(memory, buf + i, 1, 0);
+            guest_write(memory, buf + 0u, 2, lv2->pad_btn0);
+            guest_write(memory, buf + 2u, 2, 0x007Cu);
             guest_write(memory, buf + 4u, 2, lv2->pad_btn2);
             guest_write(memory, buf + 6u, 2, lv2->pad_btn3);
             /* Analog sticks centered at 0x0080 */
@@ -1405,9 +1427,9 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
             guest_write(memory, buf + 44u, 2, 0x0200u);
             guest_write(memory, buf + 46u, 2, 0x0200u);
             ++lv2->pad_read_count;
-            if (lv2->pad_read_count <= 3u || lv2->pad_btn2 || lv2->pad_btn3)
-                printf(" [PAD] read #%u btn2=0x%04x btn3=0x%04x\n",
-                       lv2->pad_read_count, lv2->pad_btn2, lv2->pad_btn3);
+            if (lv2->pad_read_count <= 3u || lv2->pad_btn0 || lv2->pad_btn2 || lv2->pad_btn3)
+                printf(" [PAD] read #%u btn0=0x%04x btn2=0x%04x btn3=0x%04x\n",
+                       lv2->pad_read_count, lv2->pad_btn0, lv2->pad_btn2, lv2->pad_btn3);
             return 48u;
         }
         return 0;
@@ -1419,13 +1441,22 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         if (buf && size > 0 && guest_span(memory, buf, size, true)) {
             for (uint32_t i = 0; i < size; ++i)
                 guest_write(memory, buf + i, 1, 0);
-            if (args[0] == 1 && args[1] == 2 && size >= 4u)
+            if (args[0] >= 1 && args[0] <= 8 && args[1] == 2 && size >= 5u) {
                 guest_write(memory, buf, 4, UINT32_C(0x054C0268)); /* Sony DualShock 3 VID/PID */
+                guest_write(memory, buf + 4u, 1, 3u); /* device_type = 3 (DualShock 3 / SIXAXIS) */
+            }
         }
         return 0;
     }
-    case 501: case 504:
-    case 505: case 506: case 507: case 508: case 509:
+    case 504:
+        printf(" sys_hid_manager_map_logical_id_to_port_id (type=%" PRIu64 " port=%" PRIu64 " lid=%" PRIu64 ")\n",
+               args[0], args[1], args[2]);
+        return 0;
+    case 505:
+        printf(" sys_hid_manager_unmap_logical_id_to_port_id (type=%" PRIu64 " port=%" PRIu64 ")\n",
+               args[0], args[1]);
+        return 0;
+    case 501: case 506: case 507: case 508: case 509:
         return 0;
     case 510:
         /* sys_hid_manager_check_focus() -> 1 (VSH has focus) */

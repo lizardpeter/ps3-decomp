@@ -67,6 +67,7 @@ struct Dispatch {
     VshPrxRegistry prx{};
     VshFs fs{};
     std::map<uint32_t, std::vector<EventMessage>> event_queues;
+    std::map<uint32_t, bool> spu_event_queues;
     std::vector<uint8_t> uart_rx_queue;
     std::mutex execution;
     std::condition_variable changed;
@@ -379,6 +380,14 @@ static uint32_t receive_event_queue(ppu_context *ctx, uint32_t id, uint64_t time
         ctx->gpr[5] = msg.data1;
         ctx->gpr[6] = msg.data2;
         ctx->gpr[7] = msg.data3;
+        return 0;
+    }
+    if (current->id == LV2_BOOT_MAIN_PPU_ID &&
+        (std::strcmp(queue->name, "_spuEvF") == 0 || active->spu_event_queues.count(id) != 0)) {
+        ctx->gpr[4] = 0;
+        ctx->gpr[5] = 0;
+        ctx->gpr[6] = 0;
+        ctx->gpr[7] = 0;
         return 0;
     }
     if (std::strcmp(queue->name, "_rsxint") != 0 && id != UINT32_C(0x8d001700)) {
@@ -763,6 +772,11 @@ extern "C" void lv2_syscall(ppu_context *ctx)
     case 138:
         ctx->gpr[3] = send_event_port(object, ctx->gpr[4], ctx->gpr[5], ctx->gpr[6]);
         break;
+    case 185:
+    case 251:
+        active->spu_event_queues[static_cast<uint32_t>(ctx->gpr[4])] = true;
+        ctx->gpr[3] = 0;
+        break;
     case 141:
     case 142: {
         const uint64_t us = (number == 142) ? (ctx->gpr[3] * 1000000ULL) : ctx->gpr[3];
@@ -955,6 +969,12 @@ extern "C" void lv2_syscall(ppu_context *ctx)
         if (ctx->gpr[3] == UINT32_C(0x80010003))
             vsh_aot_stop(ctx, ctx->cia, "guest mkdir mount required");
         break;
+    case 812:
+        ctx->gpr[3] = active->fs.rename_path(active->memory, ctx->gpr[3], ctx->gpr[4]);
+        break;
+    case 813:
+        ctx->gpr[3] = active->fs.remove_directory(active->memory, ctx->gpr[3]);
+        break;
     case 814:
         ctx->gpr[3] = active->fs.unlink_path(active->memory, ctx->gpr[3]);
         if (ctx->gpr[3] == UINT32_C(0x80010003))
@@ -1036,10 +1056,12 @@ static void dispatch(Dispatch *state, uint32_t address)
         uint32_t fifo_kicks = 0;
         uint32_t sem_offset = 0;
         uint32_t call_ret = 0;
+        uint32_t jts_ret = 0;
         bool in_call = false;
         struct PadScriptEntry {
             uint32_t start_flip;
             uint32_t end_flip;
+            uint16_t btn0;
             uint16_t btn2;
             uint16_t btn3;
         };
@@ -1056,8 +1078,9 @@ static void dispatch(Dispatch *state, uint32_t address)
                 while (*end && *end != ',')
                     ++end;
                 std::string btn(p, static_cast<size_t>(end - p));
-                uint16_t b2 = 0, b3 = 0;
-                if (btn == "cross" || btn == "x") b3 = 0x0040u;
+                uint16_t b0 = 0, b2 = 0, b3 = 0;
+                if (btn == "ps") b2 = 0x0100u;
+                else if (btn == "cross" || btn == "x") b3 = 0x0040u;
                 else if (btn == "circle" || btn == "o") b3 = 0x0020u;
                 else if (btn == "triangle") b3 = 0x0010u;
                 else if (btn == "square") b3 = 0x0080u;
@@ -1067,8 +1090,8 @@ static void dispatch(Dispatch *state, uint32_t address)
                 else if (btn == "left") b2 = 0x0080u;
                 else if (btn == "start") b2 = 0x0008u;
                 else if (btn == "select") b2 = 0x0001u;
-                if (b2 || b3)
-                    pad_script.push_back({static_cast<uint32_t>(f), static_cast<uint32_t>(f + 6u), b2, b3});
+                if (b0 || b2 || b3)
+                    pad_script.push_back({static_cast<uint32_t>(f), static_cast<uint32_t>(f + 6u), b0, b2, b3});
                 p = (*end == ',') ? (end + 1) : end;
             }
         }
@@ -1107,14 +1130,39 @@ static void dispatch(Dispatch *state, uint32_t address)
                 } else {
                     state->event_queues[cfg_qid].push_back(pad_msg);
                 }
+            } else if (state->lv2->pad_connect_sent &&
+                       state->lv2->bt_hid_sent_count < state->lv2->bt_hid_listener_count &&
+                       state->lv2->cfg_event_queue_id != 0) {
+                const uint32_t idx = state->lv2->bt_hid_sent_count++;
+                const uint32_t lh = state->lv2->bt_hid_listeners[idx];
+                const uint32_t cfg_qid = state->lv2->cfg_event_queue_id;
+                const EventMessage bt_msg{
+                    UINT64_C(1), /* SYS_CONFIG_EVENT_SOURCE_SERVICE */
+                    static_cast<uint64_t>(state->lv2->cfg_handle),
+                    (UINT64_C(1) << 32) | static_cast<uint64_t>(2u + idx), /* SERVICE_ADDED */
+                    (static_cast<uint64_t>(lh) << 32) | UINT64_C(0x42)
+                };
+                std::printf("[PAD] delivering DualShock 3 BT/USB HID pair event on eq 0x%08" PRIx32 " (listener=0x%08" PRIx32 ")\n",
+                            cfg_qid, lh);
+                std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> cfg_waiters;
+                const auto cfg_end = waiters_for(WaitKind::event_queue, cfg_qid, false, cfg_waiters);
+                if (cfg_end != cfg_waiters.begin()) {
+                    cfg_waiters[0]->received_event = bt_msg;
+                    cfg_waiters[0]->waiting = WaitKind::none;
+                    state->changed.notify_all();
+                } else {
+                    state->event_queues[cfg_qid].push_back(bt_msg);
+                }
             }
-            uint16_t b2 = 0, b3 = 0;
+            uint16_t b0 = 0, b2 = 0, b3 = 0;
             for (const auto &e : pad_script) {
                 if (flip_count >= e.start_flip && flip_count < e.end_flip) {
+                    b0 |= e.btn0;
                     b2 |= e.btn2;
                     b3 |= e.btn3;
                 }
             }
+            state->lv2->pad_btn0 = b0;
             state->lv2->pad_btn2 = b2;
             state->lv2->pad_btn3 = b3;
             const uint32_t qid = state->lv2->rsx_event_queue_id;
@@ -1146,7 +1194,29 @@ static void dispatch(Dispatch *state, uint32_t address)
                         if (cmd == 0)
                             continue;
                         if ((cmd & 0xe0000003u) == 0x20000000u) { // JUMP
-                            get = cmd & 0x1ffffffcu;
+                            const uint32_t src = get - 4;
+                            const uint32_t target = cmd & 0x1ffffffcu;
+                            if (target == src) {
+                                /* SPU-patched RSX JTS (Jump-To-Self): resume PAF command buffer at jts_ret. */
+                                if (fifo_kicks <= 10)
+                                    std::printf("[RSX]   JTS skip at 0x%08" PRIx32 " -> 0x%08" PRIx32 "\n",
+                                                src, jts_ret ? jts_ret : put);
+                                if (jts_ret) {
+                                    get = jts_ret;
+                                    jts_ret = 0;
+                                    continue;
+                                }
+                                if (in_call) {
+                                    get = call_ret;
+                                    in_call = false;
+                                    continue;
+                                }
+                                get = src;
+                                break;
+                            }
+                            if (src < 0x00400000u && target >= 0x00400000u)
+                                jts_ret = src + 4;
+                            get = target;
                             continue;
                         }
                         if ((cmd & 0x00000003u) == 0x00000002u) { // CALL
@@ -1225,9 +1295,26 @@ static void dispatch(Dispatch *state, uint32_t address)
                     pending.push_back(msg);
             }
             if ((vblank % 120) == 60) {
-                std::printf("[HEARTBEAT vblank=%" PRIu64 "] main waiting=%d wait_id=0x%08" PRIx32 " cia=0x%08" PRIx64 " lr=0x%08" PRIx64 "\n",
-                            vblank, static_cast<int>(state->main.waiting), state->main.wait_id,
+                std::printf("[HEARTBEAT vblank=%" PRIu64 " flips=%u] main waiting=%d wait_id=0x%08" PRIx32 " cia=0x%08" PRIx64 " lr=0x%08" PRIx64 "\n",
+                            vblank, flip_count, static_cast<int>(state->main.waiting), state->main.wait_id,
                             state->main.cpu.cia, state->main.cpu.lr);
+                if (vblank == 60 && dma) {
+                    const uint32_t dput = static_cast<uint32_t>(guest_read(state->memory, dma + 0x40, 4));
+                    const uint32_t dget = static_cast<uint32_t>(guest_read(state->memory, dma + 0x44, 4));
+                    const uint32_t lptr = static_cast<uint32_t>(guest_read(state->memory, 0x007366d4u, 4));
+                    const uint32_t lexp = static_cast<uint32_t>(guest_read(state->memory, 0x007366c4u, 4));
+                    const uint32_t lcur = (lptr && guest_span(state->memory, lptr, 4, false))
+                        ? static_cast<uint32_t>(guest_read(state->memory, lptr, 4)) : 0xdeadbeefu;
+                    const uint32_t gea = io_to_ea(dget);
+                    const uint32_t w0 = (gea && guest_span(state->memory, gea, 16, false))
+                        ? static_cast<uint32_t>(guest_read(state->memory, gea, 4)) : 0;
+                    const uint32_t w1 = (gea && guest_span(state->memory, gea, 16, false))
+                        ? static_cast<uint32_t>(guest_read(state->memory, gea + 4, 4)) : 0;
+                    const uint32_t w2 = (gea && guest_span(state->memory, gea, 16, false))
+                        ? static_cast<uint32_t>(guest_read(state->memory, gea + 8, 4)) : 0;
+                    std::printf("  [RSX DIAG] get=0x%08x put=0x%08x ea=0x%08x words=[%08x %08x %08x] lbl_ptr=0x%08x cur=0x%08x exp=0x%08x\n",
+                                dget, dput, gea, w0, w1, w2, lptr, lcur, lexp);
+                }
                 if (state->main.waiting != WaitKind::none && (state->main.wait_id >> 24) == 0x95u) {
                     for (size_t i = 0; i < state->lv2->light_mutex_count; ++i) {
                         if (state->lv2->light_mutexes[i].id == state->main.wait_id) {
