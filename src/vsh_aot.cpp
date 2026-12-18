@@ -2,6 +2,7 @@
 #include "vsh_prx.h"
 #include "vsh_fs.h"
 #include "vsh_rsx.h"
+#include "vsh_display.h"
 #include "ppu_recomp.h"
 
 #include <algorithm>
@@ -1051,6 +1052,8 @@ static void dispatch(Dispatch *state, uint32_t address)
     std::thread rsx_ticker([state]() {
         active = state;
         auto rsx = std::make_unique<VshRsx>();
+        VshDisplay display;
+        display.init(rsx->fb_w, rsx->fb_h);
         uint64_t vblank = 0;
         uint32_t flip_count = 0;
         uint32_t fifo_kicks = 0;
@@ -1162,6 +1165,8 @@ static void dispatch(Dispatch *state, uint32_t address)
                     b3 |= e.btn3;
                 }
             }
+            if (!display.poll_input(b0, b2, b3))
+                std::_Exit(0);
             state->lv2->pad_btn0 = b0;
             state->lv2->pad_btn2 = b2;
             state->lv2->pad_btn3 = b3;
@@ -1259,6 +1264,8 @@ static void dispatch(Dispatch *state, uint32_t address)
                                 flipped = true;
                                 ++flip_count;
                                 rsx->on_flip(state->memory, method == 0xe924u ? arg : 0u, "work/rsx_frame.ppm");
+                                if (display.active())
+                                    display.present(rsx->fb, rsx->fb_w, rsx->fb_h);
                             } else {
                                 if (method == 0x1d94u)
                                     ++clears;

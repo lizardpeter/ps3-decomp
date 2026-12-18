@@ -1,0 +1,33 @@
+#ifndef PS3_VSH_DISPLAY_H
+#define PS3_VSH_DISPLAY_H
+
+#include <cstdint>
+
+class VshDisplay {
+public:
+    VshDisplay() = default;
+    ~VshDisplay();
+
+    VshDisplay(const VshDisplay &) = delete;
+    VshDisplay &operator=(const VshDisplay &) = delete;
+
+    /* Initialize a live window when PS3_VSH_WINDOW=1 and compiled with PS3_VSH_SDL2. */
+    bool init(uint32_t width, uint32_t height);
+    bool active() const { return active_; }
+
+    /* Present a 720x480 ARGB8888 framebuffer to the window. */
+    void present(const uint32_t *argb, uint32_t width, uint32_t height);
+
+    /* Poll window events and OR live keyboard/gamepad state into DualShock 3 button masks.
+       Returns false if the user closed the window. */
+    bool poll_input(uint16_t &btn0, uint16_t &btn2, uint16_t &btn3);
+
+private:
+    bool active_{};
+    void *window_{};
+    void *renderer_{};
+    void *texture_{};
+    void *controller_{};
+};
+
+#endif

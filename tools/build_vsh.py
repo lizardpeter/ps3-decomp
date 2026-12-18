@@ -94,12 +94,21 @@ def main():
     if not prx_obj.exists() or prx_obj.stat().st_mtime < prx_src.stat().st_mtime:
         subprocess.run([*cxx_common, "-O0", "-c", str(prx_src), "-o", str(prx_obj)], check=True)
 
+    sdl_flags = []
+    if not windows and not args.target:
+        probe = subprocess.run(["pkg-config", "--cflags", "--libs", "sdl2"],
+                               capture_output=True, text=True)
+        if probe.returncode == 0 and probe.stdout.strip():
+            sdl_flags = ["-DPS3_VSH_SDL2", *probe.stdout.split()]
+
     executable = output / ("ps3-vsh-boot.exe" if windows else "ps3-vsh-boot")
     subprocess.run([
         *cxx_common, "-O2",
         str(ROOT / "src" / "vsh_aot.cpp"), str(ROOT / "src" / "vsh_prx.cpp"),
         str(ROOT / "src" / "vsh_fs.cpp"), str(ROOT / "src" / "vsh_rsx.cpp"),
+        str(ROOT / "src" / "vsh_display.cpp"),
         *shard_objs, str(prx_obj), *objects,
+        *sdl_flags,
         "-o", str(executable),
     ], check=True)
     print(executable)

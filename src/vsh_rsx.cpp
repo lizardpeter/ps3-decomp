@@ -546,7 +546,7 @@ void VshRsx::draw_vertices(guest_image *mem, const lv2_boot *lv2, uint32_t first
             if (col[0] == 0.0f && col[1] == 0.0f && col[2] == 0.0f && col[3] == 1.0f)
                 col[0] = col[1] = col[2] = col[3] = 1.0f;
         }
-        if (is_paf_ui && vconst[467][3] > 1e-5f) {
+        if (is_paf_ui) {
             col[0] *= vconst[467][0];
             col[1] *= vconst[467][1];
             col[2] *= vconst[467][2];
