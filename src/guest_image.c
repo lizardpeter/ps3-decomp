@@ -4,8 +4,52 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum {
+    GUEST_PAGE_COUNT = 65536,
+    GUEST_PAGE_EMPTY = 0xFFFFu,
+    GUEST_PAGE_SHARED = 0xFFFEu,
+};
+
+static void page_table_mark(struct guest_image *image, size_t idx)
+{
+    if (!image->page_table)
+        return;
+    const struct guest_region *r = &image->regions[idx];
+    const uint32_t first = r->base >> 16;
+    const uint32_t last = (r->base + r->size - 1u) >> 16;
+    for (uint32_t p = first; p <= last; ++p) {
+        if (image->page_table[p] == GUEST_PAGE_EMPTY)
+            image->page_table[p] = (uint16_t)idx;
+        else
+            image->page_table[p] = GUEST_PAGE_SHARED;
+    }
+}
+
+static void page_table_rebuild(struct guest_image *image)
+{
+    if (!image->page_table)
+        return;
+    memset(image->page_table, 0xff, GUEST_PAGE_COUNT * sizeof(uint16_t));
+    for (size_t i = 0; i < image->count; ++i)
+        page_table_mark(image, i);
+}
+
 static uint64_t read_be(const uint8_t *data, size_t size)
 {
+    if (size == 4) {
+        return ((uint64_t)data[0] << 24) | ((uint64_t)data[1] << 16)
+             | ((uint64_t)data[2] << 8) | (uint64_t)data[3];
+    }
+    if (size == 8) {
+        return ((uint64_t)data[0] << 56) | ((uint64_t)data[1] << 48)
+             | ((uint64_t)data[2] << 40) | ((uint64_t)data[3] << 32)
+             | ((uint64_t)data[4] << 24) | ((uint64_t)data[5] << 16)
+             | ((uint64_t)data[6] << 8) | (uint64_t)data[7];
+    }
+    if (size == 1)
+        return data[0];
+    if (size == 2)
+        return ((uint64_t)data[0] << 8) | (uint64_t)data[1];
     uint64_t value = 0;
     for (size_t index = 0; index < size; ++index)
         value = (value << 8) | data[index];
@@ -25,10 +69,19 @@ bool guest_map(struct guest_image *image, uint32_t address, uint32_t size, bool 
             return false;
     }
 
+    if (!image->page_table) {
+        image->page_table = malloc(GUEST_PAGE_COUNT * sizeof(uint16_t));
+        if (!image->page_table)
+            return false;
+        memset(image->page_table, 0xff, GUEST_PAGE_COUNT * sizeof(uint16_t));
+    }
+
     uint8_t *data = calloc(size, 1);
     if (!data)
         return false;
-    image->regions[image->count++] = (struct guest_region){address, size, data, writable};
+    const size_t idx = image->count++;
+    image->regions[idx] = (struct guest_region){address, size, data, writable};
+    page_table_mark(image, idx);
     return true;
 }
 
@@ -39,6 +92,7 @@ bool guest_unmap(struct guest_image *image, uint32_t address)
             continue;
         free(image->regions[index].data);
         image->regions[index] = image->regions[--image->count];
+        page_table_rebuild(image);
         return true;
     }
     return false;
@@ -48,11 +102,24 @@ void guest_release(struct guest_image *image)
 {
     for (size_t index = 0; index < image->count; ++index)
         free(image->regions[index].data);
+    free(image->page_table);
     *image = (struct guest_image){0};
 }
 
 uint8_t *guest_span(struct guest_image *image, uint64_t address, size_t size, bool write)
 {
+    if (image->page_table && address < UINT64_C(0x100000000)) {
+        const uint16_t slot = image->page_table[address >> 16];
+        if (slot < image->count) {
+            const struct guest_region *region = &image->regions[slot];
+            if (address >= region->base && size <= region->size
+                && address - region->base <= region->size - size && (!write || region->writable))
+                return region->data + (size_t)(address - region->base);
+            return NULL;
+        }
+        if (slot == GUEST_PAGE_EMPTY)
+            return NULL;
+    }
     for (size_t index = 0; index < image->count; ++index) {
         const struct guest_region *region = &image->regions[index];
         if (address >= region->base && size <= region->size
@@ -81,11 +148,33 @@ uint64_t guest_read(struct guest_image *image, uint64_t address, size_t size)
 void guest_write(struct guest_image *image, uint64_t address, size_t size, uint64_t value)
 {
     uint8_t *data = checked_span(image, address, size, true);
-    if (data)
+    if (!data)
+        return;
+    if (size == 4) {
+        data[0] = (uint8_t)(value >> 24);
+        data[1] = (uint8_t)(value >> 16);
+        data[2] = (uint8_t)(value >> 8);
+        data[3] = (uint8_t)value;
+    } else if (size == 8) {
+        data[0] = (uint8_t)(value >> 56);
+        data[1] = (uint8_t)(value >> 48);
+        data[2] = (uint8_t)(value >> 40);
+        data[3] = (uint8_t)(value >> 32);
+        data[4] = (uint8_t)(value >> 24);
+        data[5] = (uint8_t)(value >> 16);
+        data[6] = (uint8_t)(value >> 8);
+        data[7] = (uint8_t)value;
+    } else if (size == 1) {
+        data[0] = (uint8_t)value;
+    } else if (size == 2) {
+        data[0] = (uint8_t)(value >> 8);
+        data[1] = (uint8_t)value;
+    } else {
         while (size) {
             data[--size] = (uint8_t)value;
             value >>= 8;
         }
+    }
 }
 
 bool guest_match_code(struct guest_image *image, uint32_t address, uint32_t size, uint64_t expected)

@@ -1004,13 +1004,46 @@ extern "C" void lv2_syscall(ppu_context *ctx)
         vsh_aot_stop(ctx, ctx->cia, "unimplemented LV2 syscall");
 }
 
+struct FastFnSlot {
+    uint32_t addr;
+    void (*func)(ppu_context *);
+};
+
+static std::vector<FastFnSlot> g_fn_hash;
+static uint32_t g_fn_hash_mask = 0;
+static std::once_flag g_fn_hash_once;
+
+static void init_fn_hash()
+{
+    size_t count = 0;
+    for (const func_entry *e = function_table; e->func; ++e)
+        ++count;
+    size_t cap = 1024;
+    while (cap < count * 2 + 16)
+        cap <<= 1;
+    g_fn_hash.assign(cap, FastFnSlot{0, nullptr});
+    g_fn_hash_mask = static_cast<uint32_t>(cap - 1);
+    for (const func_entry *e = function_table; e->func; ++e) {
+        const uint32_t addr = static_cast<uint32_t>(e->addr);
+        uint32_t h = ((addr >> 2) * UINT32_C(2654435761)) & g_fn_hash_mask;
+        while (g_fn_hash[h].func)
+            h = (h + 1) & g_fn_hash_mask;
+        g_fn_hash[h] = FastFnSlot{addr, e->func};
+    }
+}
+
 extern "C" void ps3_indirect_call_to(ppu_context *ctx, uint32_t target)
 {
-    for (const func_entry *entry = function_table; entry->func; ++entry) {
-        if (entry->addr == target) {
-            entry->func(ctx);
+    std::call_once(g_fn_hash_once, init_fn_hash);
+    const FastFnSlot *tbl = g_fn_hash.data();
+    const uint32_t mask = g_fn_hash_mask;
+    uint32_t h = ((target >> 2) * UINT32_C(2654435761)) & mask;
+    while (tbl[h].func) {
+        if (tbl[h].addr == target) {
+            tbl[h].func(ctx);
             return;
         }
+        h = (h + 1) & mask;
     }
     vsh_aot_stop(ctx, target, "unlifted indirect branch target");
 }

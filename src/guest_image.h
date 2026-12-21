@@ -17,6 +17,7 @@ struct guest_region {
 struct guest_image {
     struct guest_region regions[GUEST_REGION_COUNT];
     size_t count;
+    uint16_t *page_table;
     uint32_t tls_address, tls_file_size, tls_memory_size, malloc_page_size;
     bool faulted;
     uint64_t fault_address;
