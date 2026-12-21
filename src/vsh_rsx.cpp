@@ -304,10 +304,18 @@ void VshRsx::sample_tex0(guest_image *mem, const lv2_boot *lv2, float u, float v
                 alpha = 0.0f;
             }
         }
-        out[0] = rgb[0] / 255.0f;
-        out[1] = rgb[1] / 255.0f;
-        out[2] = rgb[2] / 255.0f;
-        out[3] = alpha;
+        const float raw[4] = { alpha, rgb[0] / 255.0f, rgb[1] / 255.0f, rgb[2] / 255.0f };
+        const uint32_t remap = t.control1 ? t.control1 : 0x0000aae4u;
+        float res[4];
+        for (int c = 0; c < 4; ++c) {
+            const uint32_t mode = (remap >> (8 + c * 2)) & 3u;
+            const uint32_t src = (remap >> (c * 2)) & 3u;
+            res[c] = (mode == 0u) ? 0.0f : (mode == 1u) ? 1.0f : raw[src];
+        }
+        out[3] = res[0];
+        out[0] = res[1];
+        out[1] = res[2];
+        out[2] = res[3];
     } else {
         /* Unrendered offscreen HDR/FP16 bloom (0x9a) or unknown format: keep transparent. */
         out[0] = out[1] = out[2] = out[3] = 0.0f;

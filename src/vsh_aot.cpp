@@ -1127,7 +1127,7 @@ static void dispatch(Dispatch *state, uint32_t address)
                 else if (btn == "start") b2 = 0x0008u;
                 else if (btn == "select") b2 = 0x0001u;
                 if (b0 || b2 || b3)
-                    pad_script.push_back({static_cast<uint32_t>(f), static_cast<uint32_t>(f + 6u), b0, b2, b3});
+                    pad_script.push_back({static_cast<uint32_t>(f), static_cast<uint32_t>(f + 2u), b0, b2, b3});
                 p = (*end == ',') ? (end + 1) : end;
             }
         }

@@ -1,6 +1,6 @@
 # PS3 decomp
 
-This project studies the original PS3 VSH shell and LV2 kernel from Sony's retail 4.93 firmware. The first target is a native Windows x64 host that enters the original shell and eventually renders an interactive XMB frame.
+This project statically recompiles and runs Sony's retail PlayStation 3 4.93 VSH shell (`vsh.self` + 83 `.sprx` modules) natively on x64 (Linux and Windows targets), booting all the way into an interactive PlayStation 3 XMB dashboard.
 
 ## Firmware input
 
@@ -49,7 +49,31 @@ python tools/build_vsh.py work/vsh.elf --sdk /path/to/ps3recomp --boot-utility-e
 ./work/vsh-aot/ps3-vsh-boot work/vsh.elf --dev-flash /path/to/dev_flash --dev-flash2 /path/to/guest-flash2 --dev-flash3 /path/to/guest-flash3 --dev-hdd0 /path/to/guest-hdd0
 ```
 
-The host maps the original PRX modules, links their imports (preserving unresolved weak imports), and executes their start and stop routines. The optional `--dev-flash`, `--dev-flash2`, `--dev-flash3`, and `--dev-hdd0` directories back guest filesystem operations (`/dev_flash` is read-only; empty directories are sufficient for flash2, flash3, and hdd0 at the current checkpoint). The build accepts repeated `--prx-elf PATH`, `--expand 0xADDRESS`, and `--opt {O0,O1,O2}` arguments. Interactive boot still requires SPU handling, the remaining XMB modules, an original XMB RSX frame, and a visible selection change after host input.
+The host maps the original PRX modules, links their imports (preserving unresolved weak imports), executes their start and stop routines, runs the software RSX renderer, and boots all the way into the live **PlayStation 3 4.93 XMB dashboard** (with all 10 `explore_category_*` modules, vertical/horizontal navigation, and submenu entry). The `--dev-flash`, `--dev-flash2`, `--dev-flash3`, and `--dev-hdd0` directories back guest filesystem operations (`/dev_flash` is read-only).
+
+### Interactive live window (SDL2) & runtime flags
+
+If `libsdl2-dev` is installed (`pkg-config sdl2`), `tools/build_vsh.py` automatically compiles with `-DPS3_VSH_SDL2` and links SDL2. Run with `PS3_VSH_WINDOW=1` to open a live interactive XMB window with keyboard and USB/Bluetooth DualShock 3/4/5 gamepad support:
+
+```sh
+PS3_VSH_WINDOW=1 PS3_VSH_FAST_RENDER=1 ./work/vsh-aot/ps3-vsh-boot work/vsh.elf \
+  --dev-flash work/dev_flash/dev_flash --dev-flash2 work/flash2 \
+  --dev-flash3 work/flash3 --dev-hdd0 work/hdd0
+```
+
+Default keyboard bindings in `PS3_VSH_WINDOW=1` mode:
+- **Arrow keys / WASD**: D-pad
+- **Enter / Z / Space**: Cross (`✕`)
+- **Escape / X / Backspace**: Circle (`○`)
+- **C / Tab**: Triangle (`△`)
+- **V**: Square (`□`)
+- **Return (Right) / S**: Start, **Right Shift**: Select, **Home / P**: PS Button
+
+Useful headless / debugging environment variables:
+- `PS3_VSH_FAST_RENDER=1` — skips offscreen intermediate RSX passes during boot for faster frame times.
+- `PS3_VSH_EXIT_AFTER_FRAME=<N>` — exit cleanly after `<N>` RSX flips.
+- `PS3_VSH_DUMP_FROM_FRAME=<N>` — dump PPM screenshots (`work/rsx_frame_<N>.ppm`) starting at frame `<N>` (every 10 frames).
+- `PS3_VSH_INPUT="160:up,180:cross"` — scripted DualShock 3 button presses at specific frame numbers.
 
 ## Prepare the original XMB modules
 
