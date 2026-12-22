@@ -8,6 +8,7 @@
 namespace {
 constexpr uint32_t invalid_argument = 0x80010002;
 constexpr uint32_t not_implemented = 0x80010003;
+constexpr uint32_t no_entry = 0x80010006;
 constexpr uint32_t no_memory = 0x80010004;
 constexpr uint32_t unknown_id = 0x80010005;
 constexpr uint32_t first_module_id = 0x23000000;
@@ -180,7 +181,12 @@ uint32_t VshPrxRegistry::load_module(guest_image *memory, lv2_boot *lv2, uint64_
             break;
         }
     }
-    if (!image || flags)
+    if (!image) {
+        /* VSH handles this like a missing file, so the rest of the XMB goes on. */
+        std::printf("[PRX] %s is not part of this build\n", path.c_str());
+        return no_entry;
+    }
+    if (flags)
         return not_implemented;
 
     if (modules_.size() < count)

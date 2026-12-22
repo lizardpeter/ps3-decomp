@@ -2,9 +2,11 @@
 #define PS3_EXECUTION_LOCK_H
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <mutex>
+#include <thread>
 
 /* PPU code runs under this lock, one thread at a time. A thread that others wait for gives way at the next
  * safe point when one of them is more urgent, as LV2 would preempt it. Smaller priorities are more urgent. */
@@ -42,6 +44,19 @@ public:
         const uint32_t turn = turns_;
         mutex_.unlock();
         turns_.wait(turn);
+        mutex_.lock();
+    }
+
+    /* Lets any other thread run, for one that waits in a loop for what they do. Lock held, and again afterwards. */
+    void step_aside()
+    {
+        const uint32_t turn = turns_;
+        const bool others = shared();
+        mutex_.unlock();
+        if (others)
+            turns_.wait(turn);
+        else
+            std::this_thread::sleep_for(std::chrono::microseconds(20));
         mutex_.lock();
     }
 

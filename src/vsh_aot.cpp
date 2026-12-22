@@ -411,6 +411,16 @@ static inline void safe_point(ppu_context *ctx)
     stop_if_shutting_down();
 }
 
+/* The guest repeats a loop that waits for another thread to change memory, such as the holder of a spinlock. That
+ * thread can be one that this one preempted, so even a less urgent one gets to run. */
+extern "C" void vsh_aot_spin(ppu_context *ctx)
+{
+    ctx->reserve_valid = 0;
+    execution->step_aside();
+    current->running_since = Clock::now();
+    stop_if_shutting_down();
+}
+
 static void wait_until_set(const bool &flag)
 {
     while (!flag && !active->shutting_down) {

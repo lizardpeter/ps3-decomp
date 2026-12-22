@@ -354,7 +354,348 @@ KNOWN_PRX = {
     "qgl_canyon_app.elf": ("qgl_canyon_app", "/dev_flash/vsh/module/qgl_canyon_app.sprx",
                           0x0e3b0000, "884d5401906297be99faad3e0f20778779b9c467f06071dc61a9ea9fc86920e3",
                           50000),
+    # The plugins below open from the XMB's menus. They fill the space that the modules above leave.
+    "videoplayer_plugin.elf": ("videoplayer_plugin", "/dev_flash/vsh/module/videoplayer_plugin.sprx",
+        0x0e3e0000, "b52758709eadefdc61abf446e281e6602c09b26446ff7be9bd0c6d55164ed563",
+        840000),
+    "videoplayer_util.elf": ("videoplayer_util", "/dev_flash/vsh/module/videoplayer_util.sprx",
+        0x0ea40000, "0e4ed601fe8a930fd868470948c3aadb3616eb1f17d50fb0125173bdd29adc65",
+        730000),
+    "post_nr.elf": ("post_nr", "/dev_flash/vsh/module/post_nr.sprx",
+        0x0f020000, "4160ca726a5323ef3309d3119ef2aef11df2923970f4b23e7ec101ab7939756f",
+        30000),
+    "photoviewer_plugin.elf": ("photoviewer_plugin", "/dev_flash/vsh/module/photoviewer_plugin.sprx",
+        0x0f330000, "755a2bf615330bcccee8bd62ef12e56240ebdceccddd4c5a90c6933c3d93c54f",
+        450000),
+    "audioplayer_plugin_dummy.elf": ("audioplayer_plugin_dummy", "/dev_flash/vsh/module/audioplayer_plugin_dummy.sprx",
+        0x09460000, "5fb5d170678ed259ea7527090e8e396ee4eb7dd06c925fd7bde70111cf4b71d5",
+        10000),
+    "sacd_plugin.elf": ("sacd_plugin", "/dev_flash/vsh/module/sacd_plugin.sprx",
+        0x0d100000, "c00c6af0142d0d672a4df02e3f7e95b75db2e21bd5d97cff71049367fea6afa2",
+        220000),
+    "mtpinitiator_plugin.elf": ("mtpinitiator_plugin", "/dev_flash/vsh/module/mtpinitiator_plugin.sprx",
+        0x08d50000, "74d4e2570617c81007183b19fc3b1d37e381b1e788d2a06a9eddc0f97d05909f",
+        160000),
+    "ps3_savedata_plugin.elf": ("ps3_savedata_plugin", "/dev_flash/vsh/module/ps3_savedata_plugin.sprx",
+        0x08e80000, "cda771f212172cd788a3034518af3760470006fe4f50b15b836b80c921605e64",
+        130000),
+    "libm4aacdec.elf": ("libm4aacdec", "/dev_flash/sys/external/libm4aacdec.sprx",
+        0x0b380000, "d99cb2fa23779718a1c272df2189afc0447bbf6935d6c1320040eaf3d14fa00c",
+        110000),
+    "audioplayer_plugin.elf": ("audioplayer_plugin", "/dev_flash/vsh/module/audioplayer_plugin.sprx",
+        0x0ac90000, "f873a52e9d7a2de8444bb4afde7c5254dfcd2fa101752ef07a4aeb73552c3825",
+        110000),
+    "download_plugin.elf": ("download_plugin", "/dev_flash/vsh/module/download_plugin.sprx",
+        0x0cd10000, "7d779f267e970e586d0e141b1418c40a572be23f52d4f43751529bf9743cac6c",
+        90000),
+    "friendim_plugin.elf": ("friendim_plugin", "/dev_flash/vsh/module/friendim_plugin.sprx",
+        0x0cd90000, "756863302b110ca7cb0e0c169168524c1cd1c102e317cac2a447208c88f518c1",
+        110000),
+    "friendtrophy_plugin.elf": ("friendtrophy_plugin", "/dev_flash/vsh/module/friendtrophy_plugin.sprx",
+        0x0e090000, "9ac1dea10b391f9bb7a58fc934a361216632e5839be945f536b916d67fc2953b",
+        110000),
+    "nas_plugin.elf": ("nas_plugin", "/dev_flash/vsh/module/nas_plugin.sprx",
+        0x0cf80000, "7b553d7de44efcb3423bc2ea1255d9823a1d6a496ca7cd50a8a193abfbd8a053",
+        100000),
+    "libm4aacdec2ch.elf": ("libm4aacdec2ch", "/dev_flash/sys/external/libm4aacdec2ch.sprx",
+        0x0c670000, "4c48f95ac68b4b1c778fb1f6e32b98df8e4bcbeee38d361dcb5f982a4c89f13b",
+        110000),
+    "bdp_plugin.elf": ("bdp_plugin", "/dev_flash/vsh/module/bdp_plugin.sprx",
+        0x0a6a0000, "9d4077e03374601b87bc61ead1936aacd994823f0700d6df2ba7b8d8b1ea2400",
+        90000),
+    "game_ext_plugin.elf": ("game_ext_plugin", "/dev_flash/vsh/module/game_ext_plugin.sprx",
+        0x0bfa0000, "93bc7534a203f496d29ba2b2bef7f5eeb93974f8d333586a5c20c490a4aeb89d",
+        80000),
+    "libvideoSubsystem.elf": ("libvideoSubsystem", "/dev_flash/vsh/module/libvideoSubsystem.sprx",
+        0x0cea0000, "c9069115cc821dea0750f48268a831adba4111f0c39bda6a41f5b8ac789a48d6",
+        90000),
+    "newstore_effect.elf": ("newstore_effect", "/dev_flash/vsh/module/newstore_effect.sprx",
+        0x0ca70000, "6bf22fd97962a147700ed06f09da2f5d7e6122047499e8da3eb4a6574ec44d25",
+        80000),
+    "np_trophy_plugin.elf": ("np_trophy_plugin", "/dev_flash/vsh/module/np_trophy_plugin.sprx",
+        0x0cc70000, "aa39ca10fa19dd2dbedc29f0391bbcbd6187bb1ad3528393b94596c566caadde",
+        90000),
+    "software_update_plugin.elf": ("software_update_plugin", "/dev_flash/vsh/module/software_update_plugin.sprx",
+        0x08f60000, "978f05d3ebc832823ca1f6313be30c3897559dab955d51501100decc17fe9da9",
+        90000),
+    "vmc_savedata_plugin.elf": ("vmc_savedata_plugin", "/dev_flash/vsh/module/vmc_savedata_plugin.sprx",
+        0x0aa60000, "6756f8e85861b4c15c053b41cd2fd15fef7e0cdeeabc564e9cc84d4235d50d6e",
+        80000),
+    "audioplayer_plugin_mini.elf": ("audioplayer_plugin_mini", "/dev_flash/vsh/module/audioplayer_plugin_mini.sprx",
+        0x0c3b0000, "daba46479cba6700a47843b26dc463ed0edb8f54e7be0eafd9cab1c6d91ab0ce",
+        70000),
+    "photoupload_plugin.elf": ("photoupload_plugin", "/dev_flash/vsh/module/photoupload_plugin.sprx",
+        0x0c960000, "570337d78dbc4801e7ed717f79e6746a866ca30db975d5cb29ee0fcba021a64a",
+        80000),
+    "remotedownload_plugin.elf": ("remotedownload_plugin", "/dev_flash/vsh/module/remotedownload_plugin.sprx",
+        0x0c9b0000, "5acad70fcd429a292858b317d8b5c10da77011dc5f00aa026ccc55ece81d96d0",
+        60000),
+    "eula_net_plugin.elf": ("eula_net_plugin", "/dev_flash/vsh/module/eula_net_plugin.sprx",
+        0x08fc0000, "7094439449f5ce47778dd453ef56b924b1f9761b67baf71d04833ac82e1088a0",
+        60000),
+    "ime_atok.elf": ("ime_atok", "/dev_flash/vsh/module/ime_atok.sprx",
+        0x0aac0000, "e0f03f9734c5de0b67291fcacb1867d960cfe4461dec0f5fd2fca5623a10a872",
+        70000),
+    "print_plugin.elf": ("print_plugin", "/dev_flash/vsh/module/print_plugin.sprx",
+        0x09c50000, "c1c62a4c5648fa142bbf6bc60adad3ca3a8db625650b9ab6d3c587d8b6fb2957",
+        60000),
+    "simple_music2_decode_plugin.elf": ("simple_music2_decode_plugin", "/dev_flash/vsh/module/simple_music2_decode_plugin.sprx",
+        0x09c90000, "c9f3cf79a39fddc439089b166c0ebf4c8476f8aec86b1123d81a2555fa3a3a93",
+        60000),
+    "strviewer_plugin.elf": ("strviewer_plugin", "/dev_flash/vsh/module/strviewer_plugin.sprx",
+        0x09d50000, "7d123d7a8fe2a07b4ce324a22297f87a0134e39e77648dea1328b69074778e09",
+        20000),
+    "autoupdateconf_plugin.elf": ("autoupdateconf_plugin", "/dev_flash/vsh/module/autoupdateconf_plugin.sprx",
+        0x09cd0000, "b89cb1b6fac9e5fe5253b58cc4cdbff0e3da2ed92fca2908360252663bba1e59",
+        40000),
+    "filecopy_plugin.elf": ("filecopy_plugin", "/dev_flash/vsh/module/filecopy_plugin.sprx",
+        0x0cad0000, "9050e5bbc358ce879ed33667b5a8f283e8b6f51522e74d9d230e5378941b9727",
+        40000),
+    "np_sns_plugin.elf": ("np_sns_plugin", "/dev_flash/vsh/module/np_sns_plugin.sprx",
+        0x0ccd0000, "92e73ae9cb8145be4cf51598a1aa322835ac4fe4d804bdd4a91b4f3714254484",
+        40000),
+    "premo_plugin.elf": ("premo_plugin", "/dev_flash/vsh/module/premo_plugin.sprx",
+        0x09d90000, "1f5cbc3cb059dc5573d41b8f9c338acfd121f6bda68cb1852b67c6fbe771ffbb",
+        50000),
+    "libmp3dec.elf": ("libmp3dec", "/dev_flash/sys/external/libmp3dec.sprx",
+        0x09dc0000, "2653e03f17fd3013f7feb6e457519c9df6d5f1e82f9d56fe2083c96f92eedb6b",
+        40000),
+    "campaign_plugin.elf": ("campaign_plugin", "/dev_flash/vsh/module/campaign_plugin.sprx",
+        0x0c6e0000, "db0ad6cba441c1f6027543c7982d9ff9ccee01b2783838a6aa7b467cd795e99a",
+        30000),
+    "dtcpip_util.elf": ("dtcpip_util", "/dev_flash/vsh/module/dtcpip_util.sprx",
+        0x0e060000, "14081c0cd4fcf924791fb500fa33e08ab6e40a9026800e661eb0353f1420d3ef",
+        30000),
+    "friendml_plugin.elf": ("friendml_plugin", "/dev_flash/vsh/module/friendml_plugin.sprx",
+        0x0af50000, "a9348d0495b7fb43a1119e06466aa987ba6cee36652b3ae4fae702f400016589",
+        30000),
+    "mms_minimdimp_mpeg.elf": ("mms_minimdimp_mpeg", "/dev_flash/vsh/module/mms_minimdimp_mpeg.sprx",
+        0x0af70000, "7a4a285c1b8052191611fb4311f06b1d6f5d1435944efec7163d64e8af6d7dab",
+        30000),
+    "msmw3_senvuabs_only.elf": ("msmw3_senvuabs_only", "/dev_flash/vsh/module/msmw3_senvuabs_only.sprx",
+        0x0afd0000, "ca34b8d8ea713f4763a9a3c14c2837b96bcddf32b3f6de0bb5e5a6892f813a66",
+        20000),
+    "np_eula_plugin.elf": ("np_eula_plugin", "/dev_flash/vsh/module/np_eula_plugin.sprx",
+        0x08a40000, "1c933992d7f290f729cb8def6c1fabfa5f5f697470d3fe8d6d28f65907120f1b",
+        30000),
+    "np_oauth.elf": ("np_oauth", "/dev_flash/vsh/module/np_oauth.sprx",
+        0x08a60000, "ca20f5ca0379aade9f0badfb69aff23a841e5234de9ffdb95a431d3cd0695084",
+        20000),
+    "npsignin_plugin.elf": ("npsignin_plugin", "/dev_flash/vsh/module/npsignin_plugin.sprx",
+        0x08a80000, "272fc2df19d0bbf5c2e64af4d674594b9dcc3f9d51809ca43effeb44ace993f9",
+        30000),
+    "photo_network_sharing_plugin.elf": ("photo_network_sharing_plugin", "/dev_flash/vsh/module/photo_network_sharing_plugin.sprx",
+        0x08aa0000, "2721ddb68f0fd1b3b8b048f5834df04a4c756bddf5bbd67ed90482dc2df55e80",
+        30000),
+    "playlist_plugin.elf": ("playlist_plugin", "/dev_flash/vsh/module/playlist_plugin.sprx",
+        0x08ac0000, "49d21d3a4ea43dd1250bcad4f55e7d2ed1ad25089a375ec5b9bf58e042cac3be",
+        30000),
+    "scenefolder_plugin.elf": ("scenefolder_plugin", "/dev_flash/vsh/module/scenefolder_plugin.sprx",
+        0x08ae0000, "652eddba34403b329396da12eb994656da7c61cb580bc7002831b3686af08de4",
+        30000),
+    "wboard_plugin.elf": ("wboard_plugin", "/dev_flash/vsh/module/wboard_plugin.sprx",
+        0x0a840000, "f40c791d1efee2d37fd559dd4b319b0d09df975fff73258957d0b59ed56b2b03",
+        30000),
+    "libwmadec.elf": ("libwmadec", "/dev_flash/sys/external/libwmadec.sprx",
+        0x0a860000, "f2a95e41446c6a8d00184393d05fa0b4800954530163127b8aa35a925c5e117c",
+        40000),
+    "ap_plugin.elf": ("ap_plugin", "/dev_flash/vsh/module/ap_plugin.sprx",
+        0x089f0000, "6e11f7464224ccfb590698017799b6b2c1d3549b4120cec7979aec7742e80fe6",
+        10000),
+    "auth_plugin.elf": ("auth_plugin", "/dev_flash/vsh/module/auth_plugin.sprx",
+        0x095f0000, "963606608c25cb63c5f2669a3d1402f2e763f4cfbe00a770d983946914415fdc",
+        20000),
+    "bdp_disccheck_plugin.elf": ("bdp_disccheck_plugin", "/dev_flash/vsh/module/bdp_disccheck_plugin.sprx",
+        0x09df0000, "6fbbae05254a1f0bf47a5d22f625cc688333cad0cced5eba9eb49df22c87ac97",
+        10000),
+    "bdp_storage_plugin.elf": ("bdp_storage_plugin", "/dev_flash/vsh/module/bdp_storage_plugin.sprx",
+        0x0aff0000, "35b5d16f9e0dfe49f0cfdd94cce53d6d0a401c777759954e5a75eb979891985d",
+        10000),
+    "closedcaption_config_plugin.elf": ("closedcaption_config_plugin", "/dev_flash/vsh/module/closedcaption_config_plugin.sprx",
+        0x0cff0000, "640fcca284f76c66b58cf12b60cb6ea0b63f029df5b7ec112835ef9d52eabdf4",
+        20000),
+    "comboplay_plugin.elf": ("comboplay_plugin", "/dev_flash/vsh/module/comboplay_plugin.sprx",
+        0x0e030000, "f2e0f60069308c6afd32f0ae7ef6b121eff90791c2a216ad88bb1f52e4809ac5",
+        10000),
+    "data_copy_plugin.elf": ("data_copy_plugin", "/dev_flash/vsh/module/data_copy_plugin.sprx",
+        0x0a880000, "c345a23757640ee89fd3b4c5da93fa38efd0b059cfc88256f7d58591098a482c",
+        20000),
+    "divxdrm.elf": ("divxdrm", "/dev_flash/vsh/module/divxdrm.sprx",
+        0x0a890000, "9f80930bdf0ae6323c7f65348b421effe6045f0b7aaa875fbe291b30f59a503a",
+        10000),
+    "dlna_plugin.elf": ("dlna_plugin", "/dev_flash/vsh/module/dlna_plugin.sprx",
+        0x0a8a0000, "1a37a9570f0512ec4351d621394e22a17e35bc3e7aa0abad8120833df981fb88",
+        20000),
+    "eula_cddb_plugin.elf": ("eula_cddb_plugin", "/dev_flash/vsh/module/eula_cddb_plugin.sprx",
+        0x0a8b0000, "f097af3a26947780221a212e299029918121572253cc723372c9aefb9146edde",
+        20000),
+    "eula_hcopy_plugin.elf": ("eula_hcopy_plugin", "/dev_flash/vsh/module/eula_hcopy_plugin.sprx",
+        0x0a8c0000, "6dfe42689cccf17af9b49c84609a795378612bee3bd2a49880fc72172f48c6dc",
+        20000),
+    "gamelib_plugin.elf": ("gamelib_plugin", "/dev_flash/vsh/module/gamelib_plugin.sprx",
+        0x0a8d0000, "75792829bbdb98fa52bab75ad5f9a88ec6889d9943cbe46c46e7153ab236da8b",
+        10000),
+    "gameupdate_plugin.elf": ("gameupdate_plugin", "/dev_flash/vsh/module/gameupdate_plugin.sprx",
+        0x0a8e0000, "e5a82a640f9bc25ff55489659bbe8da0d1a7d218e3643f7d6be5271e9c850547",
+        10000),
+    "kensaku_plugin.elf": ("kensaku_plugin", "/dev_flash/vsh/module/kensaku_plugin.sprx",
+        0x0a8f0000, "c8a17b229f9161776566350594d5ae060eeab585f9d9635619d7117b5f707768",
+        10000),
+    "libps2hdd.elf": ("libps2hdd", "/dev_flash/vsh/module/libps2hdd.sprx",
+        0x0b440000, "8ca482034188b9324e67212521c28f4de37b8166069428a888cdc9dd27643c41",
+        10000),
+    "micon_lock_plugin.elf": ("micon_lock_plugin", "/dev_flash/vsh/module/micon_lock_plugin.sprx",
+        0x0b450000, "1b40b2198cbdc75a87468a3fd2bd62c70aad082db13be398662ab4d11dcbdcc3",
+        10000),
+    "mms_minimdimp_avi.elf": ("mms_minimdimp_avi", "/dev_flash/vsh/module/mms_minimdimp_avi.sprx",
+        0x0b460000, "1a7183a230dc564f43615e96e47c09747e7393659e71189d18aebd0dd505d0b6",
+        10000),
+    "mms_minimdimp_bmp.elf": ("mms_minimdimp_bmp", "/dev_flash/vsh/module/mms_minimdimp_bmp.sprx",
+        0x0b470000, "3e8cdfcc0bb1cdacba211517fe5c10443f5183d977a3229ecd0439ba05692b09",
+        10000),
+    "mms_minimdimp_dir_gamehdd.elf": ("mms_minimdimp_dir_gamehdd", "/dev_flash/vsh/module/mms_minimdimp_dir_gamehdd.sprx",
+        0x0b480000, "9ce1f1d8d5d4ab1d989aa0a024d36b51c29d195c720e95dd715616c147bafde5",
+        10000),
+    "mms_minimdimp_dir_npachive.elf": ("mms_minimdimp_dir_npachive", "/dev_flash/vsh/module/mms_minimdimp_dir_npachive.sprx",
+        0x0b490000, "1a096b4b82db59a2474f20666de972e101e4c2186b197f8915a5647d10ca4ee2",
+        10000),
+    "mms_minimdimp_dir_ps3savedata.elf": ("mms_minimdimp_dir_ps3savedata", "/dev_flash/vsh/module/mms_minimdimp_dir_ps3savedata.sprx",
+        0x0b4a0000, "afb06dd0fde89ba0d7310846b666826e8d2e3b526f812b9d257aaa2616ed0790",
+        10000),
+    "mms_minimdimp_gif.elf": ("mms_minimdimp_gif", "/dev_flash/vsh/module/mms_minimdimp_gif.sprx",
+        0x0b4b0000, "d4085130e7cf0925087a12bf164f0fd87431ec3c11ae744da7f156b7ddcdd622",
+        10000),
+    "mms_minimdimp_jpeg.elf": ("mms_minimdimp_jpeg", "/dev_flash/vsh/module/mms_minimdimp_jpeg.sprx",
+        0x0b4c0000, "f7a9a40ede257d7a6a9f8bff9ed202286e24bf6f8074c2c003769db806ebf5d7",
+        10000),
+    "mms_minimdimp_media_bdvd.elf": ("mms_minimdimp_media_bdvd", "/dev_flash/vsh/module/mms_minimdimp_media_bdvd.sprx",
+        0x0b4d0000, "2e8e86d0c9fe8274b8d840eddf2e0963a8dfcfd4aabe1f5db5ea1c12165a474e",
+        20000),
+    "mms_minimdimp_media_cdda.elf": ("mms_minimdimp_media_cdda", "/dev_flash/vsh/module/mms_minimdimp_media_cdda.sprx",
+        0x0b4e0000, "be02d649f727819f5e8e79924eb5eaacf395454370de9da6fcc7b9cc8a24c63d",
+        10000),
+    "mms_minimdimp_media_cdrom.elf": ("mms_minimdimp_media_cdrom", "/dev_flash/vsh/module/mms_minimdimp_media_cdrom.sprx",
+        0x0b4f0000, "5a72df681e6fcf7bafefd0de05a44c5f1b3e2c4ec8d78b9e44d8d753922c4ddc",
+        10000),
+    "mms_minimdimp_media_gamedisc.elf": ("mms_minimdimp_media_gamedisc", "/dev_flash/vsh/module/mms_minimdimp_media_gamedisc.sprx",
+        0x0b540000, "22b37ba9558d1ecf774e7bb936919028e4dfbe897fa4f0407a4bb36a58c6ceeb",
+        20000),
+    "mms_minimdimp_media_hdd.elf": ("mms_minimdimp_media_hdd", "/dev_flash/vsh/module/mms_minimdimp_media_hdd.sprx",
+        0x0b550000, "7c7fdaf9da31a93cbeae720d537f53d71849a2f4ac47aa0db0ea90d7773f8438",
+        10000),
+    "mms_minimdimp_media_sacd.elf": ("mms_minimdimp_media_sacd", "/dev_flash/vsh/module/mms_minimdimp_media_sacd.sprx",
+        0x0b560000, "f49c707c373e62dae2eb25e505ccbf908443685789428e587953baf2ecfdbfbe",
+        10000),
+    "mms_minimdimp_media_usbmass.elf": ("mms_minimdimp_media_usbmass", "/dev_flash/vsh/module/mms_minimdimp_media_usbmass.sprx",
+        0x0b570000, "0eb4eb545da7bae2b4d3fea6924eb5ab3eb0061109ef9e8aaea9e52ca9fe819b",
+        10000),
+    "mms_minimdimp_mp3.elf": ("mms_minimdimp_mp3", "/dev_flash/vsh/module/mms_minimdimp_mp3.sprx",
+        0x0b580000, "18528b196e9e2cc2571c61d7274b70767cdb07bfafcae636cf6d52518466db9a",
+        10000),
+    "mms_minimdimp_mp4aac.elf": ("mms_minimdimp_mp4aac", "/dev_flash/vsh/module/mms_minimdimp_mp4aac.sprx",
+        0x0b590000, "993bf71a4f9c06dc11df1c792f9b6803b2fa73e25a6d072b80b2ea66393dc05d",
+        20000),
+    "mms_minimdimp_mp4video.elf": ("mms_minimdimp_mp4video", "/dev_flash/vsh/module/mms_minimdimp_mp4video.sprx",
+        0x0b5a0000, "dee5f1a25e4446dfa4766c65f236898307772780868c7c475ce66db2adf05e5b",
+        20000),
+    "mms_minimdimp_mpo.elf": ("mms_minimdimp_mpo", "/dev_flash/vsh/module/mms_minimdimp_mpo.sprx",
+        0x0b5b0000, "c285b1411c10a5181ec8a7d2fbb7bb432e02c945bbb0442dddc0a329eb0683fc",
+        20000),
+    "mms_minimdimp_msv.elf": ("mms_minimdimp_msv", "/dev_flash/vsh/module/mms_minimdimp_msv.sprx",
+        0x0b5c0000, "dd0ed35a92d50410ecc574ee83450224d534b4c5802fb04f2735697e4ddc80ed",
+        10000),
+    "mms_minimdimp_music_default.elf": ("mms_minimdimp_music_default", "/dev_flash/vsh/module/mms_minimdimp_music_default.sprx",
+        0x0b5d0000, "c6fad35c088d42f39ce52d74a7379e42c95704b39aaa9d9a3c9f4dc01cc79412",
+        10000),
+    "mms_minimdimp_photo_default.elf": ("mms_minimdimp_photo_default", "/dev_flash/vsh/module/mms_minimdimp_photo_default.sprx",
+        0x0b5e0000, "9bd3c5c444d9ceed38c7c08190d52453562fa4040f812f98737aac7fc483e1bd",
+        10000),
+    "mms_minimdimp_png.elf": ("mms_minimdimp_png", "/dev_flash/vsh/module/mms_minimdimp_png.sprx",
+        0x0b5f0000, "dd7abc5d0ec14ba05bb3211e7d2b982c8de2521989364264419ba10cd5bef265",
+        10000),
+    "mms_minimdimp_riff.elf": ("mms_minimdimp_riff", "/dev_flash/vsh/module/mms_minimdimp_riff.sprx",
+        0x0b640000, "6690a846e88f165e35cf22f9aeae41d5975b99f83827080084966ab2eeae2b65",
+        10000),
+    "mms_minimdimp_tiff.elf": ("mms_minimdimp_tiff", "/dev_flash/vsh/module/mms_minimdimp_tiff.sprx",
+        0x0b650000, "8cf9554eaa432db60545094ad497b6d8b7b76d84b14801053c3231ad97515d76",
+        10000),
+    "mms_minimdimp_video_default.elf": ("mms_minimdimp_video_default", "/dev_flash/vsh/module/mms_minimdimp_video_default.sprx",
+        0x0b660000, "04398e01c1b6c16e9d1a8327e6f4b529ad82dbacc14a6806d1c1c8ed067aa6cd",
+        10000),
+    "musicbrowser_plugin.elf": ("musicbrowser_plugin", "/dev_flash/vsh/module/musicbrowser_plugin.sprx",
+        0x0b670000, "a4f22b0a869767f2c9a9655d6cd17a7f042c4da88910134e4f716fb559bfc8e1",
+        20000),
+    "np_matching_plugin.elf": ("np_matching_plugin", "/dev_flash/vsh/module/np_matching_plugin.sprx",
+        0x0b680000, "7159970c611eef17e5d6b80a2a0139499030af175f4901b7a350cb01c1571abb",
+        10000),
+    "np_multisignin_plugin.elf": ("np_multisignin_plugin", "/dev_flash/vsh/module/np_multisignin_plugin.sprx",
+        0x0b690000, "3f223afb4001f6283c2c8fea1e4eb07bb8f55ad2e461c4a91167bd4414ffc37f",
+        20000),
+    "pesm_plugin.elf": ("pesm_plugin", "/dev_flash/vsh/module/pesm_plugin.sprx",
+        0x0b6a0000, "87bee963a4e0b77f6eaf6a391b2d90cae97e2a21ddf16b472a13c487283affdc",
+        10000),
+    "photolist_plugin.elf": ("photolist_plugin", "/dev_flash/vsh/module/photolist_plugin.sprx",
+        0x0b6b0000, "badac365cbc66fcc4e6ae52fd43f450003928a04378911c4082cb9a0603d5832",
+        10000),
+    "screenshot_plugin.elf": ("screenshot_plugin", "/dev_flash/vsh/module/screenshot_plugin.sprx",
+        0x0b6c0000, "2988becc5c90a2db55e0ea5dbb1765373d97940df7159fd00e7c3022457c6b64",
+        10000),
+    "thumthum_plugin.elf": ("thumthum_plugin", "/dev_flash/vsh/module/thumthum_plugin.sprx",
+        0x0b6d0000, "99294d91e5cbfe07665c413271b294658750e30524b7737197ced77d29be8638",
+        20000),
+    "upload_util.elf": ("upload_util", "/dev_flash/vsh/module/upload_util.sprx",
+        0x0b6e0000, "2489ca8171c57d6f39c4b09de3c578c4b34dbb6e76b22d086b91adb0da5acdb2",
+        10000),
+    "user_info_plugin.elf": ("user_info_plugin", "/dev_flash/vsh/module/user_info_plugin.sprx",
+        0x0b6f0000, "7f08d74e27d9def9664a7e1b21ea9ba7a1a3eadbbb3637960e41562dd4dde32b",
+        10000),
+    "vshatdl.elf": ("vshatdl", "/dev_flash/vsh/module/vshatdl.sprx",
+        0x0c040000, "f37ae008fc27425cedc96ab5f0acfcafcb6fdf9fab807ec877f9d724e766f3cb",
+        10000),
+    "vshpodl.elf": ("vshpodl", "/dev_flash/vsh/module/vshpodl.sprx",
+        0x0c050000, "52f3bb42b17c2e3a9c5589e7c5292e753c1a21f70aa2fd5364d182f1ebd84150",
+        10000),
+    "x3_gntoc.elf": ("x3_gntoc", "/dev_flash/vsh/module/x3_gntoc.sprx",
+        0x0c060000, "c4154a9bfba23e76c15718ff4a58ce83584e5e82a8186d71934123cc42d5199d",
+        20000),
+    "ycon_manual_plugin.elf": ("ycon_manual_plugin", "/dev_flash/vsh/module/ycon_manual_plugin.sprx",
+        0x0c070000, "e9fa76c55543916d0435198103209a5fbb96d2df65e5318d6e4d7af333b2134b",
+        10000),
 }
+
+
+POLLING = {
+    "lwz", "lhz", "lbz", "ld", "lwarx", "ldarx", "lwzx", "lhzx", "lbzx", "ldx", "cmpw", "cmpwi", "cmplw", "cmplwi",
+    "cmpd", "cmpdi", "cmpld", "cmpldi", "rlwinm", "rldicl", "extsw", "or", "eieio", "sync", "lwsync", "isync", "nop",
+}
+
+
+def spin_branches(instructions):
+    """The branches that repeat a loop which only looks at memory that another thread will change, such as a wait
+    for a spinlock. On a PS3 the other hardware thread runs meanwhile. Here one thread runs at a time, so these
+    loops must let the others run."""
+    by_address = {instruction.addr: instruction for instruction in instructions}
+    found = set()
+    for branch in by_address.values():
+        if branch.raw >> 26 != 16 or branch.raw & 3 or not branch.raw >> 21 & 4:
+            continue  # a conditional branch that does not count
+        distance = (branch.raw & 0xfffc) - (branch.raw << 1 & 0x10000)
+        if not -40 <= distance < 0:
+            continue
+        body = [by_address.get(address) for address in range(branch.addr + distance, branch.addr, 4)]
+        if any(insn is None or insn.mnemonic not in POLLING for insn in body):
+            continue
+        written, addressed = set(), set()
+        for insn in body:
+            registers = re.findall(r"\br\d+\b", insn.operands)
+            if insn.mnemonic.startswith("cmp") or not registers:
+                continue
+            written.add(registers[0])
+            if insn.mnemonic.startswith("l"):
+                addressed.update(registers[1:])
+        if addressed and not addressed & written:
+            found.add(branch.addr)
+    return found
 
 
 class LiftImage:
@@ -379,26 +720,39 @@ class LiftImage:
         return struct.unpack(f">{count}I", self.read(address, count * 4))
 
 
-def prx_images_source(prepared):
-    lines = ['#include "vsh_prx.h"', ""]
+PRX_BYTES = r'''// As an array of numbers, this would take a compiler more memory than most machines have.
+#ifdef _WIN32
+asm(".section .rdata,\"dr\"\n"
+#else
+asm(".section .rodata\n"
+#endif
+    ".balign 16\n.globl vsh_prx_bytes\nvsh_prx_bytes:\n.incbin \"@PATH@\"\n.text\n");
+extern "C" const uint8_t vsh_prx_bytes[];
+'''
+
+
+def prx_images_source(prepared, blob):
+    """The module table, and the bytes of all modules, which belong in the file blob."""
     entries = []
-    for index, (name, guest_path, module, base, data, layout) in enumerate(prepared):
+    contents = bytearray()
+    for name, guest_path, module, base, data, layout in prepared:
         exports, export_size, imports, import_size, lifecycle = layout
-        lines.append(f"static constexpr uint8_t prx_bytes_{index}[] = {{")
-        for offset in range(0, len(data), 16):
-            lines.append("    " + ", ".join(f"0x{b:02x}" for b in data[offset:offset + 16]) + ",")
-        lines.append("};")
         segments = ", ".join(f"{{0x{base + address:08x}u, {size}u}}"
                              for _, address, _, size in module.loads)
         entries.append(
-            f'    {{"{name}", "{guest_path}", prx_bytes_{index}, 0x{base:08x}u, {{{segments}}}, '
+            f'        {{"{name}", "{guest_path}", vsh_prx_bytes + {len(contents)}, 0x{base:08x}u, {{{segments}}}, '
             f'0x{exports:08x}u, {export_size}u, 0x{imports:08x}u, {import_size}u, '
             f"{lifecycle['start']['descriptor']}u, {lifecycle['stop']['descriptor']}u}},"
         )
-    lines.append("")
+        contents += data
+        contents += bytes(-len(contents) % 16)
+    lines = ['#include "vsh_prx.h"', ""]
+    if entries:
+        lines.append(f"// SHA-256 of the bytes: {hashlib.sha256(contents).hexdigest()}")
+        lines.append(PRX_BYTES.replace("@PATH@", blob.resolve().as_posix()))
     lines.append('extern "C" const PrxModuleImage *vsh_aot_prx_modules(size_t *count) {')
     if entries:
-        lines.append("    static constexpr PrxModuleImage modules[] = {")
+        lines.append("    static const PrxModuleImage modules[] = {")
         lines.extend(entries)
         lines.append("    };")
         lines.append("    if (count) *count = sizeof(modules) / sizeof(modules[0]);")
@@ -407,7 +761,7 @@ def prx_images_source(prepared):
         lines.append("    if (count) *count = 0;")
         lines.append("    return nullptr;")
     lines.append("}")
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n", bytes(contents)
 
 
 def prx_exports(module, data, base):
@@ -714,6 +1068,10 @@ def main():
     class CheckedLifter(PPULifter):
         def _translate(self, insn, func):
             code = super()._translate(insn, func)
+            if insn.addr in self.spins:
+                code, count = re.subn(r"(goto loc_[0-9A-F]+;)", r"{ vsh_aot_spin(ctx); \1 }", code)
+                if count != 1:
+                    raise ValueError(f"unexpected code for the spin loop at 0x{insn.addr:x}: {code}")
             # These advisory prefetches have no required architectural effect.
             if insn.mnemonic in ("nop", "dcbt", "dcbtst"):
                 return code
@@ -1066,6 +1424,7 @@ def main():
         for start, end in ranges
         for instruction in disassemble_bytes(image.read(start, end - start), start)
     ]
+    lifter.spins = spin_branches(instructions)
     by_address = {instruction.addr: instruction for instruction in instructions}
 
     def lift(start, end):
@@ -1188,6 +1547,8 @@ def main():
         body = "\n\n".join(buckets[bucket]) + "\n"
         refs = sorted(set(fn_ref_re.findall(body)))
         decls = "\n".join(f"void {r}(ppu_context* ctx);" for r in refs)
+        if "vsh_aot_spin(ctx);" in body:
+            decls += '\nextern "C" void vsh_aot_spin(ppu_context*);'
         shard_name = f"shard_{bucket:04x}.cpp"
         shard_src = f"{preamble}\n{decls}\n\n{body}"
         lifter.write_if_changed(str(shards_dir / shard_name), shard_src)
@@ -1202,7 +1563,10 @@ def main():
         if stale.name not in keep and stale.suffix == ".cpp":
             stale.unlink()
 
-    lifter.write_if_changed(str(args.output / "prx_images.cpp"), prx_images_source(prepared_prx))
+    blob = args.output / "prx_images.bin"
+    source, contents = prx_images_source(prepared_prx, blob)
+    blob.write_bytes(contents)
+    lifter.write_if_changed(str(args.output / "prx_images.cpp"), source)
     print(f"Read {len(constructors)} constructor descriptors and recovered {len(blocks)} basic blocks.")
     print(f"Lifted {len(emitted)} VSH functions into {len(manifest)} shards, with {len(missing)} unresolved branch targets tracked.")
 

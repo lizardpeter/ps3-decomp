@@ -51,7 +51,7 @@ python tools/build_vsh.py work/vsh.elf --sdk /path/to/ps3recomp --boot-utility-e
 
 The host maps the original PRX modules, links their imports (preserving unresolved weak imports), executes their start and stop routines, draws with Vulkan (or in software), and boots all the way into the live **PlayStation 3 4.93 XMB dashboard** (with all 10 `explore_category_*` modules, vertical/horizontal navigation, and submenu entry). The `--dev-flash`, `--dev-flash2`, `--dev-flash3`, and `--dev-hdd0` directories back guest filesystem operations (`/dev_flash` is read-only).
 
-The complete XMB needs every module pinned in `tools/vsh_lift.py`, each converted to ELF and passed with its own `--prx-elf`. Lifting all 94 needs more than 8 GB of memory (16 GB of RAM or swap is enough). Pass `--cpu x86-64-v3` when the machine that will run the build has AVX2: the software renderer and the SPUs are much faster with it.
+The complete XMB needs every module pinned in `tools/vsh_lift.py`, each converted to ELF and passed with its own `--prx-elf`. Lifting all 196 takes about 15 minutes and needs more than 8 GB of memory (16 GB of RAM or swap is enough). Pass `--cpu x86-64-v3` when the machine that will run the build has AVX2: the software renderer and the SPUs are much faster with it.
 
 ### Display output and first boot
 
@@ -77,7 +77,7 @@ VSH mixes its own sound: `sys_audio` runs a mixer on the SPUs and puts blocks of
 
 `src/audio_output.cpp` plays through WASAPI on Windows. It is event-driven, uses the shortest period that the driver offers in shared mode, and follows the default device. `PS3_VSH_AUDIO=exclusive` takes the device for itself, which has the shortest delay but silences other programs. Elsewhere it plays through SDL. Runs without a window are silent unless `PS3_VSH_AUDIO=shared` is set, and `PS3_VSH_AUDIO=off` turns sound off.
 
-PPU threads share one execution lock, and `src/execution_lock.h` hands it to a more urgent thread at the next call, as LV2 would preempt. Ordinary threads (priority 1000 and up) take turns of 1 ms, in place of the PPU's two hardware threads. That keeps the sound going while the main thread builds a frame. The RSX thread draws without the lock.
+PPU threads share one execution lock, and `src/execution_lock.h` hands it to a more urgent thread at the next call, as LV2 would preempt. Ordinary threads (priority 1000 and up) take turns of 1 ms, in place of the PPU's two hardware threads. `tools/vsh_lift.py` finds the loops that wait for another thread, such as spinlocks, and lets the others run there. That keeps the sound going while the main thread builds a frame. The RSX thread draws without the lock.
 
 ### Graphics
 
@@ -99,7 +99,7 @@ On the captured XMB screens, the frames differ by at most 6 of 255 steps, with 0
 
 ### Known limits
 
-There is no network. Speed on a real GPU has not been measured yet. Without drawing, the XMB runs at 40 to 55 frames per second on two slow cores, with sound. With a CPU Vulkan driver in place of the GPU, the same machine reaches about 5 frames per second at 1080p.
+There is no network. The web browser (`webbrowser_plugin`, `webrender_plugin`, `silk*`) is not translated, and neither are video chat, the video editor, PlayStation Store and the plugins that only games use. The log names such a module with `[PRX]`. VSH restarts the console when it cannot load a module that it needs, so choosing Internet Browser restarts the XMB. Speed on a real GPU has not been measured yet. Without drawing, the XMB runs at 40 to 55 frames per second on two slow cores, with sound. With a CPU Vulkan driver in place of the GPU, the same machine reaches about 5 frames per second at 1080p.
 
 Closing the window counts as turning the console off. If the program is killed instead, VSH reports an improper shutdown at the next start and offers to restart. Restarting shuts VSH down, then starts the program again with the same command line.
 
@@ -136,7 +136,7 @@ Useful headless / debugging environment variables:
 - `PS3_VSH_SPU_TRACE=1` — log SPU thread exits and interrupt mailbox calls.
 - `PS3_VSH_SPU_CHECK=1` — report SPU code that has no translation. `PS3_VSH_SPU_INTERPRET=1` interprets all of it.
 
-`tests/rsx_test.cpp` checks the renderers on hand-assembled programs, and with `--vulkan` runs every shader instruction with random operands on both. `tests/spu_test.cpp` checks the SPUs, including atomics between two threads. `tests/spu_native_test.cpp` runs the translated SPU programs from random states and compares registers, memory and channel operations with the interpreter. `tests/audio_test.cpp` plays a tone through the audio ring and checks what a sound device gets, at several rates. The first comment of each has the build command.
+`tests/rsx_test.cpp` checks the renderers on hand-assembled programs, and with `--vulkan` runs every shader instruction with random operands on both. `tests/execution_lock_test.cpp` checks that PPU threads never end up waiting for each other. `tests/spu_test.cpp` checks the SPUs, including atomics between two threads. `tests/spu_native_test.cpp` runs the translated SPU programs from random states and compares registers, memory and channel operations with the interpreter. `tests/audio_test.cpp` plays a tone through the audio ring and checks what a sound device gets, at several rates. The first comment of each has the build command.
 
 ## Prepare the original XMB modules
 
