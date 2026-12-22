@@ -24,6 +24,8 @@ public:
 
 private:
     bool active_{};
+    uint32_t tex_w_{};
+    uint32_t tex_h_{};
     void *window_{};
     void *renderer_{};
     void *texture_{};

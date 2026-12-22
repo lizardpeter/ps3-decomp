@@ -52,10 +52,13 @@ struct VshRsx {
     // Textures
     TexUnit tex[16]{};
 
-    // Framebuffer (720x480 ARGB8888 host copy)
-    uint32_t fb[720 * 480]{};
+    // Framebuffer (up to 1920x1080 ARGB8888 host copy)
+    static constexpr uint32_t MAX_FB_W = 1920;
+    static constexpr uint32_t MAX_FB_H = 1080;
+    uint32_t fb[MAX_FB_W * MAX_FB_H]{};
     uint32_t fb_w{720};
     uint32_t fb_h{480};
+    uint32_t fb_pitch{720 * 4};
 
     // Stats / diagnostics
     uint32_t frame_index{};
@@ -68,8 +71,10 @@ struct VshRsx {
     void on_flip(guest_image *mem, uint32_t display_offset, const char *ppm_path);
 
 private:
+    bool is_main_display_target(const lv2_boot *lv2, uint32_t offset) const;
     uint32_t resolve_addr(const lv2_boot *lv2, uint8_t location, uint32_t offset) const;
     void read_attr(guest_image *mem, const lv2_boot *lv2, int idx, uint32_t vtx, float out[4]) const;
+    void sample_tex0_point(guest_image *mem, const lv2_boot *lv2, uint32_t tx, uint32_t ty, float out[4]) const;
     void sample_tex0(guest_image *mem, const lv2_boot *lv2, float u, float v, float out[4]) const;
     void draw_vertices(guest_image *mem, const lv2_boot *lv2, uint32_t first, uint32_t count, bool indexed);
     void raster_tri(guest_image *mem, const lv2_boot *lv2,

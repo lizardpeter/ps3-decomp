@@ -33,10 +33,12 @@ bool VshDisplay::init(uint32_t width, uint32_t height)
         std::fprintf(stderr, "[DISPLAY] SDL_Init failed: %s\n", SDL_GetError());
         return false;
     }
+    const int win_w = (width <= 720) ? static_cast<int>(width * 2) : 1280;
+    const int win_h = (height <= 480) ? static_cast<int>(height * 2) : 720;
     auto *win = SDL_CreateWindow(
         "PlayStation 3 4.93 XMB (ps3-vsh-boot)",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-        static_cast<int>(width * 2), static_cast<int>(height * 2),
+        win_w, win_h,
         SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
     if (!win) {
         std::fprintf(stderr, "[DISPLAY] SDL_CreateWindow failed: %s\n", SDL_GetError());
@@ -52,6 +54,7 @@ bool VshDisplay::init(uint32_t width, uint32_t height)
         SDL_Quit();
         return false;
     }
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
     SDL_RenderSetLogicalSize(ren, static_cast<int>(width), static_cast<int>(height));
     auto *tex = SDL_CreateTexture(
         ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
@@ -76,6 +79,8 @@ bool VshDisplay::init(uint32_t width, uint32_t height)
     window_ = win;
     renderer_ = ren;
     texture_ = tex;
+    tex_w_ = width;
+    tex_h_ = height;
     controller_ = pad;
     active_ = true;
     std::printf("[DISPLAY] Live SDL2 window open (%ux%u, Arrows/WASD=D-Pad, Enter/Z=Cross, Esc/X=Circle, T=Triangle, Q=Square, Home=PS)\n",
@@ -92,12 +97,24 @@ bool VshDisplay::init(uint32_t width, uint32_t height)
 
 void VshDisplay::present(const uint32_t *argb, uint32_t width, uint32_t height)
 {
-    (void)height;
 #ifdef PS3_VSH_SDL2
-    if (!active_ || !argb)
+    if (!active_ || !argb || !width || !height)
         return;
-    auto *tex = static_cast<SDL_Texture *>(texture_);
     auto *ren = static_cast<SDL_Renderer *>(renderer_);
+    auto *tex = static_cast<SDL_Texture *>(texture_);
+    if (width != tex_w_ || height != tex_h_) {
+        if (tex)
+            SDL_DestroyTexture(tex);
+        tex = SDL_CreateTexture(
+            ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
+            static_cast<int>(width), static_cast<int>(height));
+        if (!tex)
+            return;
+        texture_ = tex;
+        tex_w_ = width;
+        tex_h_ = height;
+        SDL_RenderSetLogicalSize(ren, static_cast<int>(width), static_cast<int>(height));
+    }
     SDL_UpdateTexture(tex, nullptr, argb, static_cast<int>(width * sizeof(uint32_t)));
     SDL_RenderClear(ren);
     SDL_RenderCopy(ren, tex, nullptr, nullptr);

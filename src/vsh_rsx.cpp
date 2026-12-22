@@ -137,7 +137,26 @@ void VshRsx::read_attr(guest_image *mem, const lv2_boot *lv2, int idx, uint32_t 
     }
 }
 
-void VshRsx::sample_tex0(guest_image *mem, const lv2_boot *lv2, float u, float v, float out[4]) const
+bool VshRsx::is_main_display_target(const lv2_boot *lv2, uint32_t offset) const
+{
+    if (!offset)
+        return false;
+    if (lv2) {
+        bool any_registered = false;
+        for (int i = 0; i < 8; ++i) {
+            if (lv2->rsx_display_offset[i]) {
+                any_registered = true;
+                if (lv2->rsx_display_offset[i] == offset)
+                    return true;
+            }
+        }
+        if (any_registered)
+            return false;
+    }
+    return (offset == UINT32_C(0x0dc80000) || offset == UINT32_C(0x0ddf0000));
+}
+
+void VshRsx::sample_tex0_point(guest_image *mem, const lv2_boot *lv2, uint32_t tx, uint32_t ty, float out[4]) const
 {
     out[0] = out[1] = out[2] = out[3] = 1.0f;
     const auto &t = tex[0];
@@ -156,11 +175,8 @@ void VshRsx::sample_tex0(guest_image *mem, const lv2_boot *lv2, float u, float v
     const uint32_t base_fmt = ((t.format >> 8) & 0xffu) & ~0x60u;
     const uint32_t pitch = t.control3 & 0xfffffu;
 
-    // Clamp UV to [0, 1)
-    u = std::clamp(u, 0.0f, 0.9999f);
-    v = std::clamp(v, 0.0f, 0.9999f);
-    const uint32_t tx = std::min(w - 1, static_cast<uint32_t>(u * w));
-    const uint32_t ty = std::min(h - 1, static_cast<uint32_t>(v * h));
+    if (tx >= w) tx = w - 1;
+    if (ty >= h) ty = h - 1;
 
     if (base_fmt == 0x85u) { // A8R8G8B8 (with NV40 control1 channel remap!)
         const uint32_t addr = linear
@@ -322,6 +338,47 @@ void VshRsx::sample_tex0(guest_image *mem, const lv2_boot *lv2, float u, float v
     }
 }
 
+void VshRsx::sample_tex0(guest_image *mem, const lv2_boot *lv2, float u, float v, float out[4]) const
+{
+    const auto &t = tex[0];
+    if (!(t.control0 & 0x80000000u)) {
+        out[0] = out[1] = out[2] = out[3] = 1.0f;
+        return;
+    }
+    const uint32_t w = (t.image_rect >> 16) & 0xffffu;
+    const uint32_t h = t.image_rect & 0xffffu;
+    if (!w || !h) {
+        out[0] = out[1] = out[2] = out[3] = 1.0f;
+        return;
+    }
+    u = std::clamp(u, 0.0f, 0.9999f);
+    v = std::clamp(v, 0.0f, 0.9999f);
+    const float fx_full = u * static_cast<float>(w) - 0.5f;
+    const float fy_full = v * static_cast<float>(h) - 0.5f;
+    const int ix0 = std::clamp(static_cast<int>(std::floor(fx_full)), 0, static_cast<int>(w - 1));
+    const int iy0 = std::clamp(static_cast<int>(std::floor(fy_full)), 0, static_cast<int>(h - 1));
+    const int ix1 = std::min(ix0 + 1, static_cast<int>(w - 1));
+    const int iy1 = std::min(iy0 + 1, static_cast<int>(h - 1));
+    const float fx = std::clamp(fx_full - static_cast<float>(ix0), 0.0f, 1.0f);
+    const float fy = std::clamp(fy_full - static_cast<float>(iy0), 0.0f, 1.0f);
+
+    if ((fx < 0.01f && fy < 0.01f) || (ix0 == ix1 && iy0 == iy1)) {
+        sample_tex0_point(mem, lv2, static_cast<uint32_t>(ix0), static_cast<uint32_t>(iy0), out);
+        return;
+    }
+    float c00[4], c10[4], c01[4], c11[4];
+    sample_tex0_point(mem, lv2, static_cast<uint32_t>(ix0), static_cast<uint32_t>(iy0), c00);
+    sample_tex0_point(mem, lv2, static_cast<uint32_t>(ix1), static_cast<uint32_t>(iy0), c10);
+    sample_tex0_point(mem, lv2, static_cast<uint32_t>(ix0), static_cast<uint32_t>(iy1), c01);
+    sample_tex0_point(mem, lv2, static_cast<uint32_t>(ix1), static_cast<uint32_t>(iy1), c11);
+    const float w00 = (1.0f - fx) * (1.0f - fy);
+    const float w10 = fx * (1.0f - fy);
+    const float w01 = (1.0f - fx) * fy;
+    const float w11 = fx * fy;
+    for (int k = 0; k < 4; ++k)
+        out[k] = c00[k] * w00 + c10[k] * w10 + c01[k] * w01 + c11[k] * w11;
+}
+
 void VshRsx::raster_tri(guest_image *mem, const lv2_boot *lv2,
                         const float p0[4], const float uv0[2], const float c0[4],
                         const float p1[4], const float uv1[2], const float c1[4],
@@ -345,14 +402,15 @@ void VshRsx::raster_tri(guest_image *mem, const lv2_boot *lv2,
         return;
     const float inv_area = 1.0f / area;
 
-    const int maxw = static_cast<int>(std::min(clip_w ? clip_w : 720u, 720u));
-    const int maxh = static_cast<int>(std::min(clip_h ? clip_h : 480u, 480u));
+    const int maxw = static_cast<int>(std::min(clip_w ? clip_w : fb_w, fb_w));
+    const int maxh = static_cast<int>(std::min(clip_h ? clip_h : fb_h, fb_h));
     const int minx = std::max(0, static_cast<int>(std::floor(std::min({sx0, sx1, sx2}))));
     const int maxx = std::min(maxw - 1, static_cast<int>(std::ceil(std::max({sx0, sx1, sx2}))));
     const int miny = std::max(0, static_cast<int>(std::floor(std::min({sy0, sy1, sy2}))));
     const int maxy = std::min(maxh - 1, static_cast<int>(std::ceil(std::max({sy0, sy1, sy2}))));
 
     const bool has_tex0 = (tex[0].control0 & 0x80000000u) != 0;
+    const bool main_fb = is_main_display_target(lv2, color_a_offset);
     const uint32_t surf_base = UINT32_C(0xc0000000) + color_a_offset;
     const uint32_t surf_pitch = color_a_pitch ? color_a_pitch : (fb_w * 4);
     const bool write_vram = (color_a_offset != 0) && guest_span(mem, surf_base, static_cast<size_t>(maxh) * surf_pitch, true);
@@ -375,10 +433,12 @@ void VshRsx::raster_tri(guest_image *mem, const lv2_boot *lv2,
             if (has_tex0) {
                 const uint32_t tw = (tex[0].image_rect >> 16) & 0xffffu;
                 const uint32_t th = tex[0].image_rect & 0xffffu;
-                const bool is_main_fb = (color_a_offset == UINT32_C(0x0dc80000) || color_a_offset == UINT32_C(0x0ddf0000));
-                if (is_main_fb && ((last_const_slot < 460 && tw <= 32u && th <= 32u) ||
-                                   (!blend_enable && tw == 1440u && th == 960u))) {
-                    /* custom_render_plugin XMB wave shader LUT / 2x SSAA blit pass: render PS3 XMB blue wave */
+                const bool is_bg_blit = !blend_enable &&
+                    ((tw == fb_w * 2u && th == fb_h * 2u) ||
+                     (tw == fb_w && th == fb_h) ||
+                     (tw == 1440u && th == 960u));
+                if (main_fb && ((last_const_slot < 460 && tw <= 32u && th <= 32u) || is_bg_blit)) {
+                    /* custom_render_plugin XMB wave shader LUT / SSAA blit pass: render PS3 XMB blue wave */
                     const float fy = static_cast<float>(y) / static_cast<float>(std::max(1, maxh - 1));
                     const float fx = static_cast<float>(x) / static_cast<float>(std::max(1, maxw - 1));
                     const float wave = 0.08f * std::sin(fx * 5.0f + fy * 3.0f) + 0.04f * std::cos(fx * 9.0f - fy * 4.0f);
@@ -441,7 +501,7 @@ void VshRsx::raster_tri(guest_image *mem, const lv2_boot *lv2,
                                                 | static_cast<uint32_t>(clamp_u8(b));
             if (write_vram)
                 guest_write(mem, surf_base + static_cast<uint32_t>(y) * surf_pitch + static_cast<uint32_t>(x) * 4, 4, out_px);
-            if (color_a_offset == UINT32_C(0x0dc80000) || color_a_offset == UINT32_C(0x0ddf0000))
+            if (main_fb)
                 fb[y * fb_w + x] = out_px;
         }
     }
@@ -484,7 +544,7 @@ void VshRsx::draw_vertices(guest_image *mem, const lv2_boot *lv2, uint32_t first
     };
 
     // Skip offscreen bloom/post-process targets that aren't the main display framebuffers
-    if (color_a_offset != UINT32_C(0x0dc80000) && color_a_offset != UINT32_C(0x0ddf0000))
+    if (!is_main_display_target(lv2, color_a_offset))
         return;
 
     // Pick active 4x4 MVP matrix: PS3 VSH / ScePaf / QGL uses c[256..259] (fallback c[0..3])
@@ -598,6 +658,12 @@ void VshRsx::draw_vertices(guest_image *mem, const lv2_boot *lv2, uint32_t first
 
 void VshRsx::method(guest_image *mem, const lv2_boot *lv2, uint32_t m, uint32_t arg)
 {
+    if (lv2 && lv2->rsx_display_w && lv2->rsx_display_h) {
+        fb_w = std::min(lv2->rsx_display_w, MAX_FB_W);
+        fb_h = std::min(lv2->rsx_display_h, MAX_FB_H);
+        if (lv2->rsx_display_pitch[0])
+            fb_pitch = lv2->rsx_display_pitch[0];
+    }
     if (m == 0x0200u) {
         clip_w = (arg >> 16) & 0xffffu;
     } else if (m == 0x0204u) {
@@ -676,7 +742,7 @@ void VshRsx::method(guest_image *mem, const lv2_boot *lv2, uint32_t m, uint32_t 
                     for (uint32_t x = 0; x < w; ++x)
                         guest_write(mem, surf_base + y * surf_pitch + x * 4, 4, px);
             }
-            if (color_a_offset == UINT32_C(0x0dc80000) || color_a_offset == UINT32_C(0x0ddf0000))
+            if (is_main_display_target(lv2, color_a_offset))
                 std::fill(fb, fb + fb_w * fb_h, px);
         }
     } else if (m == 0x1efcu) {
@@ -698,7 +764,7 @@ void VshRsx::on_flip(guest_image *mem, uint32_t display_offset, const char *ppm_
     ++frame_index;
     if (draws_in_frame >= 1 && should_render_frame(frame_index)) {
         const uint32_t surf_base = UINT32_C(0xc0000000) + display_offset;
-        const uint32_t pitch = 0x0c00u; // 768*4 display buffer pitch
+        const uint32_t pitch = fb_pitch ? fb_pitch : (fb_w * 4);
         const bool from_vram = display_offset && guest_span(mem, surf_base, static_cast<size_t>(fb_h) * pitch, false);
         char numbered_path[256];
         const char *out_path = ppm_path;
@@ -708,7 +774,7 @@ void VshRsx::on_flip(guest_image *mem, uint32_t display_offset, const char *ppm_
         }
         if (FILE *fp = std::fopen(out_path, "wb")) {
             std::fprintf(fp, "P6\n%u %u\n255\n", fb_w, fb_h);
-            uint8_t row[720 * 3];
+            uint8_t row[MAX_FB_W * 3];
             uint32_t nonblack = 0;
             for (uint32_t y = 0; y < fb_h; ++y) {
                 for (uint32_t x = 0; x < fb_w; ++x) {

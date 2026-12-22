@@ -859,6 +859,32 @@ extern "C" void lv2_syscall(ppu_context *ctx)
                     0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01,
                 };
                 active->uart_rx_queue.insert(active->uart_rx_queue.end(), pkt, pkt + sizeof(pkt));
+            } else if (cmd == UINT32_C(0x00000004)) {
+                /* AVSET_CMD_AV_GET_MONITOR_INFO (ps3av_pkt_av_get_monitor_info): report 1080p HDMI on port 0 */
+                const uint8_t avport = (plen >= 6) ? buf[off + 9] : 0u;
+                uint8_t pkt[132]{};
+                pkt[0] = 0x02; pkt[1] = 0x05;
+                pkt[2] = 0x00; pkt[3] = 0x80; // payload length = 128 bytes
+                pkt[4] = 0x80; pkt[5] = 0x00; pkt[6] = 0x00; pkt[7] = 0x04;
+                // status = 0 at pkt[8..11]
+                pkt[12] = avport;
+                if (avport == 0x00u) {
+                    std::memcpy(pkt + 13, "PS3HDMI108", 10);
+                    pkt[23] = 0x01u; // PS3AV_MONITOR_TYPE_HDMI
+                    std::memcpy(pkt + 24, "PS3 1080p HDMI", 14);
+                    // res_60: res_bits = 0x400f (480i/480p/720p/1080i/1080p), native = 0x4000 (1080p)
+                    pkt[42] = 0x40u; pkt[43] = 0x0fu;
+                    pkt[46] = 0x40u; pkt[47] = 0x00u;
+                    // res_50: res_bits = 0x400f, native = 0x4000
+                    pkt[50] = 0x40u; pkt[51] = 0x0fu;
+                    pkt[54] = 0x40u; pkt[55] = 0x00u;
+                    // cs: rgb, yuv444, yuv422, color_space
+                    pkt[75] = 0x01u; pkt[79] = 0x01u; pkt[83] = 0x01u; pkt[87] = 0x01u;
+                    // audio: 1 LPCM 2ch block
+                    pkt[106] = 0x01u;
+                    pkt[107] = 0x01u; pkt[108] = 0x02u; pkt[109] = 0x07u; pkt[110] = 0x01u;
+                }
+                active->uart_rx_queue.insert(active->uart_rx_queue.end(), pkt, pkt + sizeof(pkt));
             } else {
                 const uint8_t pkt[12] = {
                     0x02, 0x05, 0x00, 0x08,

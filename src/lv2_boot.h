@@ -149,6 +149,10 @@ struct lv2_boot {
         uint32_t size;
     } rsx_iomap[32];
     size_t rsx_iomap_count;
+    uint32_t rsx_display_w;
+    uint32_t rsx_display_h;
+    uint32_t rsx_display_pitch[8];
+    uint32_t rsx_display_offset[8];
     uint32_t cfg_event_queue_id;
     uint32_t cfg_handle;
     uint32_t cfg_next_listener;

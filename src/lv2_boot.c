@@ -1612,6 +1612,18 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         if (args[1] == 0x1 && lv2->rsx_dma_ctrl && guest_span(memory, lv2->rsx_dma_ctrl + 0x40, 8, true)) {
             guest_write(memory, lv2->rsx_dma_ctrl + 0x40, 4, (uint32_t)args[2]);
             guest_write(memory, lv2->rsx_dma_ctrl + 0x44, 4, (uint32_t)args[3]);
+        } else if (args[1] == 0x104 && args[2] < 8) {
+            const uint32_t idx = (uint32_t)args[2];
+            const uint32_t w = (uint32_t)(args[3] >> 32);
+            const uint32_t h = (uint32_t)(args[3] & UINT64_C(0xffffffff));
+            const uint32_t pitch = (uint32_t)(args[4] >> 32);
+            const uint32_t offset = (uint32_t)(args[4] & UINT64_C(0xffffffff));
+            if (w >= 320 && w <= 1920 && h >= 240 && h <= 1080) {
+                lv2->rsx_display_w = w;
+                lv2->rsx_display_h = h;
+                lv2->rsx_display_pitch[idx] = pitch;
+                lv2->rsx_display_offset[idx] = offset;
+            }
         }
         return 0;
     case 675: {
