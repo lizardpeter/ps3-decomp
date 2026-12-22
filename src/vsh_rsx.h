@@ -3,84 +3,92 @@
 
 #include "guest_image.h"
 #include "lv2_boot.h"
+#include "rsx_shader.h"
+#include "rsx_texture.h"
 
+#include <condition_variable>
 #include <cstdint>
+#include <functional>
+#include <mutex>
+#include <thread>
+#include <vector>
 
-struct VshRsx {
-    struct VertexAttr {
-        uint32_t offset{};
-        uint8_t location{}; // 0 = LOCAL (0xc0000000), 1 = MAIN (iomap)
-        uint8_t type{};     // 1=S1, 2=F32, 3=F16, 4=U8N, 5=S16, 7=U8
-        uint8_t size{};     // 0=disabled, 1..4 components
-        uint8_t stride{};
-        float def[4]{0.0f, 0.0f, 0.0f, 1.0f};
-    };
-
-    struct TexUnit {
-        uint32_t offset{};
-        uint32_t format{};
-        uint32_t control0{};
-        uint32_t control1{};
-        uint32_t image_rect{};
-        uint32_t control3{};
-    };
-
-    // Surface / viewport
-    uint32_t color_a_offset{};
-    uint32_t color_a_pitch{720 * 4};
-    uint32_t surface_format{};
-    uint32_t clip_w{720};
-    uint32_t clip_h{480};
-    uint32_t clear_color{0xff000000u};
-    float vp_scale[4]{360.0f, -240.0f, 0.5f, 0.0f};
-    float vp_offset[4]{360.0f, 240.0f, 0.5f, 0.0f};
-
-    // Blend
-    bool blend_enable{};
-    uint32_t blend_sfactor{0x0302u};
-    uint32_t blend_dfactor{0x0303u};
-
-    // Vertex / index / constants
-    VertexAttr attrs[16]{};
-    uint32_t prim_mode{};
-    uint32_t index_offset{};
-    uint8_t index_location{};
-    uint8_t index_type{}; // 0=U32, 1=U16
-    uint32_t const_load_idx{};
-    float vconst[468][4]{};
-
-    // Textures
-    TexUnit tex[16]{};
-
-    // Framebuffer (up to 1920x1080 ARGB8888 host copy)
+/*
+ * Software RSX. Methods land in a register file and are interpreted when a
+ * primitive ends, a surface is cleared, or a 2D engine is triggered, so every
+ * draw runs the guest's own vertex and fragment programs on its own state.
+ */
+class VshRsx {
+public:
     static constexpr uint32_t MAX_FB_W = 1920;
     static constexpr uint32_t MAX_FB_H = 1080;
-    uint32_t fb[MAX_FB_W * MAX_FB_H]{};
+
+    VshRsx();
+    ~VshRsx();
+    VshRsx(const VshRsx &) = delete;
+    VshRsx &operator=(const VshRsx &) = delete;
+
+    /* m is the FIFO method with its subchannel in bits 13-15. */
+    void method(guest_image *mem, const lv2_boot *lv2, uint32_t m, uint32_t arg);
+    /* Copy the flipped display buffer to fb, and dump it when asked to. */
+    void on_flip(guest_image *mem, const lv2_boot *lv2, uint32_t buffer);
+
+    /* Host copy of the displayed frame, XRGB8888. */
+    std::vector<uint32_t> fb;
     uint32_t fb_w{720};
     uint32_t fb_h{480};
-    uint32_t fb_pitch{720 * 4};
-
-    // Stats / diagnostics
     uint32_t frame_index{};
-    uint32_t draws_in_frame{};
-    bool dumped_draw_diag{};
-    uint32_t dumped_frames{};
-    uint32_t last_const_slot{};
-
-    void method(guest_image *mem, const lv2_boot *lv2, uint32_t m, uint32_t arg);
-    void on_flip(guest_image *mem, uint32_t display_offset, const char *ppm_path);
 
 private:
-    bool is_main_display_target(const lv2_boot *lv2, uint32_t offset) const;
-    uint32_t resolve_addr(const lv2_boot *lv2, uint8_t location, uint32_t offset) const;
-    void read_attr(guest_image *mem, const lv2_boot *lv2, int idx, uint32_t vtx, float out[4]) const;
-    void sample_tex0_point(guest_image *mem, const lv2_boot *lv2, uint32_t tx, uint32_t ty, float out[4]) const;
-    void sample_tex0(guest_image *mem, const lv2_boot *lv2, float u, float v, float out[4]) const;
-    void draw_vertices(guest_image *mem, const lv2_boot *lv2, uint32_t first, uint32_t count, bool indexed);
-    void raster_tri(guest_image *mem, const lv2_boot *lv2,
-                    const float p0[4], const float uv0[2], const float c0[4],
-                    const float p1[4], const float uv1[2], const float c1[4],
-                    const float p2[4], const float uv2[2], const float c2[4]);
+    struct Surface;
+    struct Vertex;
+    struct Triangle;
+    struct Draw;
+
+    uint32_t resolve(uint32_t location, uint32_t offset) const;
+    uint32_t reg(uint32_t m) const { return regs_[m / 4]; }
+    float regf(uint32_t m) const;
+    bool rendering() const;
+
+    bool bind_surface(Surface &surface) const;
+    void clear(uint32_t mask);
+    void fetch_attribute(int index, uint32_t vertex, float out[4]) const;
+    void fetch_inline(uint32_t vertex, float in[16][4]) const;
+    void end_primitive();
+    void setup_triangle(Draw &draw, const Vertex &a, const Vertex &b, const Vertex &c) const;
+    void clip_triangle(Draw &draw, const Vertex &a, const Vertex &b, const Vertex &c) const;
+    void raster_band(const Draw &draw, int top, int bottom) const;
+    void shade_block(const Draw &draw, const Triangle &triangle, int x, int y,
+                     const uint8_t coverage[8]) const;
+    void write_argb8(const Draw &draw, int x, int y, const rsx::LaneMask &write,
+                     const rsx::Lanes shaded[4]) const;
+    void write_fragment(const Draw &draw, int x, int y, uint32_t samples, const float color[4][4],
+                        const float depth[4], bool front) const;
+    void parallel_rows(int top, int bottom, size_t cost, const std::function<void(int, int)> &work);
+
+    void copy_buffer();
+    void image_from_cpu(uint32_t index, uint32_t value);
+    void scaled_image();
+
+    guest_image *mem_{};
+    const lv2_boot *lv2_{};
+    uint32_t regs_[0x10000 / 4]{};
+    rsx::VertexState vertex_;
+    uint32_t program_load_{}, constant_load_{}, constant_words_{};
+    float immediate_[16][4]{};
+    std::vector<uint32_t> elements_;
+    std::vector<uint32_t> inline_data_;
+    uint32_t draws_{};
+    rsx::TextureCache textures_;
+
+    std::vector<std::thread> workers_;
+    std::mutex pool_mutex_;
+    std::condition_variable pool_wake_, pool_done_;
+    const std::function<void(int, int)> *job_{};
+    int job_next_{}, job_bottom_{}, job_step_{};
+    unsigned job_running_{};
+    uint64_t job_serial_{};
+    bool stopping_{};
 };
 
 #endif

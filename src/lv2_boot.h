@@ -153,6 +153,9 @@ struct lv2_boot {
     uint32_t rsx_display_h;
     uint32_t rsx_display_pitch[8];
     uint32_t rsx_display_offset[8];
+    int64_t clock_offset; /* guest wall clock minus host wall clock, seconds */
+    int32_t timezone_minutes;
+    int32_t summer_time_minutes;
     uint32_t cfg_event_queue_id;
     uint32_t cfg_handle;
     uint32_t cfg_next_listener;

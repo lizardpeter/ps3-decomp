@@ -1,6 +1,6 @@
 # PS3 decomp
 
-This project statically recompiles and runs Sony's retail PlayStation 3 4.93 VSH shell (`vsh.self` + 83 `.sprx` modules) natively on x64 (Linux and Windows targets), booting all the way into an interactive PlayStation 3 XMB dashboard.
+This project statically recompiles and runs Sony's retail PlayStation 3 4.93 VSH shell (`vsh.self` + up to 94 `.sprx` modules) natively on x64 (Linux and Windows targets), booting all the way into an interactive PlayStation 3 XMB dashboard.
 
 ## Firmware input
 
@@ -51,6 +51,24 @@ python tools/build_vsh.py work/vsh.elf --sdk /path/to/ps3recomp --boot-utility-e
 
 The host maps the original PRX modules, links their imports (preserving unresolved weak imports), executes their start and stop routines, runs the software RSX renderer, and boots all the way into the live **PlayStation 3 4.93 XMB dashboard** (with all 10 `explore_category_*` modules, vertical/horizontal navigation, and submenu entry). The `--dev-flash`, `--dev-flash2`, `--dev-flash3`, and `--dev-hdd0` directories back guest filesystem operations (`/dev_flash` is read-only).
 
+The complete XMB needs every module pinned in `tools/vsh_lift.py`, each converted to ELF and passed with its own `--prx-elf`. Lifting all 94 needs more than 8 GB of memory (16 GB of RAM or swap is enough). Pass `--cpu x86-64-v3` when the machine that will run the build has AVX2: the software renderer is much faster with it.
+
+### Display output and first boot
+
+The host emulates the PS3 AV manager with an HDMI monitor attached, 1080p by default. VSH reads the monitor's modes and picks its own resolution, so what it outputs depends on the display settings in the guest's `xRegistry.sys`. A new guest flash starts on AV Multi at 480p. Boot once so VSH creates the file, then select HDMI and choose the resolution from the monitor:
+
+```sh
+python tools/xregistry.py work/flash2/etc/xRegistry.sys --hdmi auto
+```
+
+A new guest flash then shows Sony's Initial Setup at 1920x1080, followed by the health warning and the XMB. The network test in Initial Setup has no network to reach, so skip it with Circle. `PS3_VSH_DISPLAY=1080p|1080i|720p|480p` changes the best mode the monitor reports.
+
+`tools/xregistry.py FILE` lists every setting, and `--set KEY=VALUE` changes an integer. It maintains the checksums that VSH verifies.
+
+### Known limits
+
+SPUs are not emulated. The XMB wave is computed by an SPU job, so the background is drawn without it, and there is no sound. Rendering is on the CPU, so 1080p runs at about 2 frames per second on two CPU cores.
+
 ### Interactive live window (SDL2) & runtime flags
 
 If `libsdl2-dev` is installed (`pkg-config sdl2`), `tools/build_vsh.py` automatically compiles with `-DPS3_VSH_SDL2` and links SDL2. Run with `PS3_VSH_WINDOW=1` to open a live interactive XMB window with keyboard and USB/Bluetooth DualShock 3/4/5 gamepad support:
@@ -65,15 +83,18 @@ Default keyboard bindings in `PS3_VSH_WINDOW=1` mode:
 - **Arrow keys / WASD**: D-pad
 - **Enter / Z / Space**: Cross (`✕`)
 - **Escape / X / Backspace**: Circle (`○`)
-- **C / Tab**: Triangle (`△`)
-- **V**: Square (`□`)
-- **Return (Right) / S**: Start, **Right Shift**: Select, **Home / P**: PS Button
+- **T / I**: Triangle (`△`)
+- **Q / J**: Square (`□`)
+- **P**: Start, **Tab**: Select, **Home / F1**: PS Button
 
 Useful headless / debugging environment variables:
 - `PS3_VSH_FAST_RENDER=1` — skips offscreen intermediate RSX passes during boot for faster frame times.
 - `PS3_VSH_EXIT_AFTER_FRAME=<N>` — exit cleanly after `<N>` RSX flips.
 - `PS3_VSH_DUMP_FROM_FRAME=<N>` — dump PPM screenshots (`work/rsx_frame_<N>.ppm`) starting at frame `<N>` (every 10 frames).
 - `PS3_VSH_INPUT="160:up,180:cross"` — scripted DualShock 3 button presses at specific frame numbers.
+- `PS3_VSH_RSX_TRACE=<N>` — describe every draw of frame `<N>`.
+
+`tests/rsx_test.cpp` checks the software renderer on hand-assembled programs. Its first comment has the build command.
 
 ## Prepare the original XMB modules
 

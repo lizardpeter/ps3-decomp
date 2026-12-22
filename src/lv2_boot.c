@@ -3,6 +3,7 @@
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #define CELL_EAGAIN UINT32_C(0x80010001)
 #define CELL_EINVAL UINT32_C(0x80010002)
@@ -789,26 +790,39 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 142:
         puts(" sys_timer_sleep");
         return 0;
+    case 119:
+        /* Hardware clock. VSH adds /setting/dateTime/diffTime to it at 0x47b49c. */
+        printf(" sys_rtc_read (0x%" PRIx64 ")\n", args[0]);
+        if (!guest_span(memory, args[0], 8, true))
+            return CELL_EFAULT;
+        guest_write(memory, args[0], 8, (uint64_t)time(NULL));
+        return 0;
     case 143:
         printf(" sys_time_set_timezone (tz=%" PRId64 ", dst=%" PRId64 ")\n",
                (int64_t)args[0], (int64_t)args[1]);
+        lv2->timezone_minutes = (int32_t)args[0];
+        lv2->summer_time_minutes = (int32_t)args[1];
         return 0;
     case 144:
-        puts(" sys_time_set_current_time");
-        return 0;
-    case 145:
-        puts(" sys_time_get_current_time");
-        if (!guest_span(memory, args[0], 8, true) || !guest_span(memory, args[1], 8, true))
-            return CELL_EFAULT;
-        guest_write(memory, args[0], 8, UINT64_C(1767225600));
-        guest_write(memory, args[1], 8, 0);
-        return 0;
-    case 146:
         puts(" sys_time_get_timezone");
         if (!guest_span(memory, args[0], 4, true) || !guest_span(memory, args[1], 4, true))
             return CELL_EFAULT;
-        guest_write(memory, args[0], 4, 0);
-        guest_write(memory, args[1], 4, 0);
+        guest_write(memory, args[0], 4, (uint32_t)lv2->timezone_minutes);
+        guest_write(memory, args[1], 4, (uint32_t)lv2->summer_time_minutes);
+        return 0;
+    case 145: {
+        puts(" sys_time_get_current_time");
+        if (!guest_span(memory, args[0], 8, true) || !guest_span(memory, args[1], 8, true))
+            return CELL_EFAULT;
+        struct timespec now;
+        timespec_get(&now, TIME_UTC);
+        guest_write(memory, args[0], 8, (uint64_t)((int64_t)now.tv_sec + lv2->clock_offset));
+        guest_write(memory, args[1], 8, (uint64_t)now.tv_nsec);
+        return 0;
+    }
+    case 146:
+        printf(" sys_time_set_current_time (%" PRId64 ")\n", (int64_t)args[0]);
+        lv2->clock_offset = (int64_t)args[0] - (int64_t)time(NULL);
         return 0;
     case 147:
         puts(" sys_time_get_timebase_frequency");
@@ -1389,9 +1403,6 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 634:
         puts(" sys_fsw_disconnect_event");
         return 0;
-    case 119:
-        printf(" sys_119 (0x%" PRIx64 ")\n", args[0]);
-        return 0;
     case 500: {
         /* sys_hid_manager_open(device_type, port_no, *handle) */
         if (args[0] == 1 && args[1] < 8) {
@@ -1679,13 +1690,6 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 838: case 839: case 845: case 846: case 847: case 848: case 849:
         printf(" sys_fs_%" PRIu64 "\n", number);
         return 0;
-    case 840:
-        puts(" sys_fs_disk_free");
-        if (args[1] && guest_span(memory, args[1], 4, true))
-            guest_write(memory, args[1], 4, 4096);
-        if (args[2] && guest_span(memory, args[2], 8, true))
-            guest_write(memory, args[2], 8, UINT64_C(10485760)); /* 40 GiB free */
-        return 0;
     case 841:
         puts(" sys_fs_get_mount_info_size");
         if (args[0] && guest_span(memory, args[0], 8, true))
@@ -1719,9 +1723,14 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         return 0;
     }
     case 866:
-        puts(" sys_ss_secure_rtc");
-        if (args[1] && guest_span(memory, args[1], 8, true))
-            guest_write(memory, args[1], 8, UINT64_C(1767225600));
+        printf(" sys_ss_secure_rtc (0x%" PRIx64 ")\n", args[0]);
+        if (args[0] == 0x3002) { /* get time: value, then a status word */
+            if (!guest_span(memory, args[2], 8, true) || !guest_span(memory, args[3], 8, true))
+                return CELL_EFAULT;
+            /* The secure clock counts from 2000-01-01. */
+            guest_write(memory, args[2], 8, (uint64_t)time(NULL) - UINT64_C(946684800));
+            guest_write(memory, args[3], 8, 0);
+        }
         return 0;
     case 867: {
         printf(" sys_ss_appliance_info_manager (0x%" PRIx64 ")\n", args[0]);

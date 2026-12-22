@@ -436,6 +436,27 @@ try {
     return file_error(error.code());
 }
 
+/* Free bytes in total, and free bytes a process may use. */
+uint32_t VshFs::disk_free(guest_image *memory, uint64_t address, uint64_t total, uint64_t available)
+try {
+    std::string path;
+    if (const auto result = read_guest_string(memory, address, path))
+        return result;
+    ResolvedPath resolved;
+    if (const auto result = resolve_path(path, false, resolved))
+        return result;
+    if (!guest_span(memory, total, 8, true) || !guest_span(memory, available, 8, true))
+        return bad_address;
+    const fs::space_info space = fs::space(resolved.host);
+    std::printf("LV2 840 sys_fs_disk_free %s: %llu bytes\n", path.c_str(),
+                static_cast<unsigned long long>(space.available));
+    guest_write(memory, total, 8, space.free);
+    guest_write(memory, available, 8, space.available);
+    return 0;
+} catch (const fs::filesystem_error &error) {
+    return file_error(error.code());
+}
+
 uint32_t VshFs::fstat_file(guest_image *memory, uint32_t fd, uint64_t out)
 try {
     auto *item = file(fd);

@@ -21,6 +21,8 @@ def main():
     parser.add_argument("--target", choices=("x86_64-windows-gnu",), help="cross target for Zig")
     parser.add_argument("--opt", default="O2", choices=("O0", "O1", "O2"),
                         help="optimization level for lifted PPU code")
+    parser.add_argument("--cpu", choices=("x86-64-v2", "x86-64-v3", "x86-64-v4"),
+                        help="minimum CPU for the renderer and host code; v3 (AVX2) is much faster than the default")
     parser.add_argument("--expand", action="append", default=[], help="additional guest entry to lift")
     args = parser.parse_args()
     if args.target and not args.zig:
@@ -101,12 +103,15 @@ def main():
         if probe.returncode == 0 and probe.stdout.strip():
             sdl_flags = ["-DPS3_VSH_SDL2", *probe.stdout.split()]
 
+    cpu = []
+    if args.cpu:
+        cpu = ["-mcpu=" + args.cpu.replace("-", "_")] if args.zig else ["-march=" + args.cpu]
+
     executable = output / ("ps3-vsh-boot.exe" if windows else "ps3-vsh-boot")
     subprocess.run([
-        *cxx_common, "-O2",
-        str(ROOT / "src" / "vsh_aot.cpp"), str(ROOT / "src" / "vsh_prx.cpp"),
-        str(ROOT / "src" / "vsh_fs.cpp"), str(ROOT / "src" / "vsh_rsx.cpp"),
-        str(ROOT / "src" / "vsh_display.cpp"),
+        *cxx_common, "-O3", *cpu, "-Wno-psabi",
+        *(str(ROOT / "src" / f"{name}.cpp") for name in (
+            "vsh_aot", "vsh_prx", "vsh_fs", "vsh_av", "vsh_rsx", "rsx_shader", "rsx_texture", "vsh_display")),
         *shard_objs, str(prx_obj), *objects,
         *sdl_flags,
         "-o", str(executable),

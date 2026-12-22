@@ -1,6 +1,7 @@
 #include "vsh_aot.h"
 #include "vsh_prx.h"
 #include "vsh_fs.h"
+#include "vsh_av.h"
 #include "vsh_rsx.h"
 #include "vsh_display.h"
 #include "ppu_recomp.h"
@@ -12,6 +13,7 @@
 #include <condition_variable>
 #include <csetjmp>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -70,6 +72,7 @@ struct Dispatch {
     std::map<uint32_t, std::vector<EventMessage>> event_queues;
     std::map<uint32_t, bool> spu_event_queues;
     std::vector<uint8_t> uart_rx_queue;
+    VshAvManager av{};
     std::mutex execution;
     std::condition_variable changed;
     uint64_t next_wait_order{};
@@ -840,64 +843,7 @@ extern "C" void lv2_syscall(ppu_context *ctx)
         for (uint32_t i = 0; i < size && i < 32; ++i)
             std::printf(" %02x", buf[i]);
         std::putchar('\n');
-        uint32_t off = 0;
-        while (off + 8 <= size && buf[off] == 0x02 && buf[off + 1] == 0x05) {
-            const uint16_t plen = static_cast<uint16_t>((buf[off + 2] << 8) | buf[off + 3]);
-            if (off + 4u + plen > size)
-                break;
-            const uint32_t cmd = (static_cast<uint32_t>(buf[off + 4]) << 24)
-                               | (static_cast<uint32_t>(buf[off + 5]) << 16)
-                               | (static_cast<uint32_t>(buf[off + 6]) << 8)
-                               | static_cast<uint32_t>(buf[off + 7]);
-            const uint32_t reply_cmd = cmd | UINT32_C(0x80000000);
-            if (cmd == UINT32_C(0x000a0002)) {
-                /* AVSET_CMD_GET_HW_CONFIG: 1 HDMI, 1 AV Multi, 1 SPDIF */
-                const uint8_t pkt[20] = {
-                    0x02, 0x05, 0x00, 0x10,
-                    0x80, 0x0a, 0x00, 0x02,
-                    0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01,
-                };
-                active->uart_rx_queue.insert(active->uart_rx_queue.end(), pkt, pkt + sizeof(pkt));
-            } else if (cmd == UINT32_C(0x00000004)) {
-                /* AVSET_CMD_AV_GET_MONITOR_INFO (ps3av_pkt_av_get_monitor_info): report 1080p HDMI on port 0 */
-                const uint8_t avport = (plen >= 6) ? buf[off + 9] : 0u;
-                uint8_t pkt[132]{};
-                pkt[0] = 0x02; pkt[1] = 0x05;
-                pkt[2] = 0x00; pkt[3] = 0x80; // payload length = 128 bytes
-                pkt[4] = 0x80; pkt[5] = 0x00; pkt[6] = 0x00; pkt[7] = 0x04;
-                // status = 0 at pkt[8..11]
-                pkt[12] = avport;
-                if (avport == 0x00u) {
-                    std::memcpy(pkt + 13, "PS3HDMI108", 10);
-                    pkt[23] = 0x01u; // PS3AV_MONITOR_TYPE_HDMI
-                    std::memcpy(pkt + 24, "PS3 1080p HDMI", 14);
-                    // res_60: res_bits = 0x400f (480i/480p/720p/1080i/1080p), native = 0x4000 (1080p)
-                    pkt[42] = 0x40u; pkt[43] = 0x0fu;
-                    pkt[46] = 0x40u; pkt[47] = 0x00u;
-                    // res_50: res_bits = 0x400f, native = 0x4000
-                    pkt[50] = 0x40u; pkt[51] = 0x0fu;
-                    pkt[54] = 0x40u; pkt[55] = 0x00u;
-                    // cs: rgb, yuv444, yuv422, color_space
-                    pkt[75] = 0x01u; pkt[79] = 0x01u; pkt[83] = 0x01u; pkt[87] = 0x01u;
-                    // audio: 1 LPCM 2ch block
-                    pkt[106] = 0x01u;
-                    pkt[107] = 0x01u; pkt[108] = 0x02u; pkt[109] = 0x07u; pkt[110] = 0x01u;
-                }
-                active->uart_rx_queue.insert(active->uart_rx_queue.end(), pkt, pkt + sizeof(pkt));
-            } else {
-                const uint8_t pkt[12] = {
-                    0x02, 0x05, 0x00, 0x08,
-                    static_cast<uint8_t>(reply_cmd >> 24),
-                    static_cast<uint8_t>(reply_cmd >> 16),
-                    static_cast<uint8_t>(reply_cmd >> 8),
-                    static_cast<uint8_t>(reply_cmd),
-                    0x00, 0x00, 0x00, 0x00,
-                };
-                active->uart_rx_queue.insert(active->uart_rx_queue.end(), pkt, pkt + sizeof(pkt));
-            }
-            off += 4u + plen;
-        }
+        active->av.send(buf, size, active->uart_rx_queue);
         if (!active->uart_rx_queue.empty()) {
             std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> waiters;
             const auto end = waiters_for(WaitKind::event_queue, UINT32_C(0x36800000), true, waiters);
@@ -1020,6 +966,9 @@ extern "C" void lv2_syscall(ppu_context *ctx)
         ctx->gpr[3] = active->fs.mount_request(active->memory, &ctx->gpr[3]);
         if (ctx->gpr[3] == UINT32_C(0x80010003))
             vsh_aot_stop(ctx, ctx->cia, "guest filesystem mount syscall required");
+        break;
+    case 840:
+        ctx->gpr[3] = active->fs.disk_free(active->memory, ctx->gpr[3], ctx->gpr[4], ctx->gpr[5]);
         break;
     default:
         ctx->gpr[3] = lv2_boot_call(active->lv2, active->memory, ctx->cia,
@@ -1313,7 +1262,8 @@ static void dispatch(Dispatch *state, uint32_t address)
                                     std::printf("[RSX]   label[0x%x] = 0x%08x (m=0x%x)\n", sem_offset, arg, method);
                                 ++labels;
                             } else if (method == 0x1d70u) { // BACK_END_WRITE_SEMAPHORE_RELEASE
-                                const uint32_t swapped = (arg >> 16) | (arg << 16);
+                                /* The back end exchanges bytes 0 and 2, as in an ARGB/ABGR swizzle. */
+                                const uint32_t swapped = (arg & 0xff00ff00u) | (arg >> 16 & 0xffu) | (arg & 0xffu) << 16;
                                 if (sem_offset < 0x10000u && guest_span(state->memory, reports + sem_offset, 4, true))
                                     guest_write(state->memory, reports + sem_offset, 4, swapped);
                                 if (fifo_kicks <= 10)
@@ -1322,9 +1272,9 @@ static void dispatch(Dispatch *state, uint32_t address)
                             } else if (method == 0xe924u || method == 0x3feacu || (method == 0x0100u && arg == 0x3feadu)) {
                                 flipped = true;
                                 ++flip_count;
-                                rsx->on_flip(state->memory, method == 0xe924u ? arg : 0u, "work/rsx_frame.ppm");
+                                rsx->on_flip(state->memory, state->lv2, method == 0xe924u ? arg : 0u);
                                 if (display.active())
-                                    display.present(rsx->fb, rsx->fb_w, rsx->fb_h);
+                                    display.present(rsx->fb.data(), rsx->fb_w, rsx->fb_h);
                             } else {
                                 if (method == 0x1d94u)
                                     ++clears;
@@ -1357,8 +1307,11 @@ static void dispatch(Dispatch *state, uint32_t address)
                 state->changed.notify_all();
             } else {
                 auto &pending = state->event_queues[qid];
-                if (pending.size() < 2)
+                /* The interrupt cause register accumulates until it is read. */
+                if (pending.empty())
                     pending.push_back(msg);
+                else
+                    pending.back().data2 |= intr_bits;
             }
             if ((vblank % 120) == 60) {
                 std::printf("[HEARTBEAT vblank=%" PRIu64 " flips=%u] main waiting=%d wait_id=0x%08" PRIx32 " cia=0x%08" PRIx64 " lr=0x%08" PRIx64 "\n",
@@ -1452,6 +1405,10 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
     Dispatch state{.main = {}, .workers = {}, .memory = image, .lv2 = lv2};
     if (!state.fs.configure(flash_root, flash2_root, flash3_root, hdd0_root)) {
         std::fputs("Cannot use the supplied guest filesystem directories\n", stderr);
+        return false;
+    }
+    if (const char *display = std::getenv("PS3_VSH_DISPLAY"); display && !state.av.set_display(display)) {
+        std::fputs("PS3_VSH_DISPLAY must be 1080p, 1080i, 720p, or 480p\n", stderr);
         return false;
     }
     active = &state;
