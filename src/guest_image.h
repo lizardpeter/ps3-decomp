@@ -18,11 +18,22 @@ struct guest_image {
     struct guest_region regions[GUEST_REGION_COUNT];
     size_t count;
     uint16_t *page_table;
+    /* Host addresses of the 4 KB pages that lie wholly in one region, or null. */
+    uint8_t **read_pages, **write_pages;
     uint32_t generation; /* odd while the regions change */
     uint32_t tls_address, tls_file_size, tls_memory_size, malloc_page_size;
     bool faulted;
     uint64_t fault_address;
 };
+
+/* The host address of an access within one page, or null when guest_span has to look. */
+static inline uint8_t *guest_page_span(uint8_t *const *pages, uint64_t address, size_t size)
+{
+    if (!pages || address >> 32)
+        return NULL;
+    uint8_t *page = pages[address >> 12];
+    return page && (address & 4095) + size <= 4096 ? page + (address & 4095) : NULL;
+}
 
 #ifdef __cplusplus
 extern "C" {

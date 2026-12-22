@@ -1300,6 +1300,20 @@ void VshRsx::on_flip(guest_image *mem, const lv2_boot *lv2, uint32_t buffer)
         std::printf("[RSX] Capturing frame %s to %s\n", wanted, path);
     }
     ++frame_index;
+    /* PS3_VSH_FPS=1 logs the frame rate every two seconds. */
+    static const bool log_rate = std::getenv("PS3_VSH_FPS") != nullptr;
+    if (log_rate) {
+        static auto since = std::chrono::steady_clock::now();
+        static uint32_t counted = 0;
+        ++counted;
+        const std::chrono::duration<double> passed = std::chrono::steady_clock::now() - since;
+        if (passed.count() >= 2) {
+            std::printf("[RSX] %.1f frames per second (frame %u)\n", counted / passed.count(), frame_index);
+            std::fflush(stdout);
+            since = std::chrono::steady_clock::now();
+            counted = 0;
+        }
+    }
     const uint32_t draws = draws_;
     draws_ = 0;
     textures_.begin_frame();

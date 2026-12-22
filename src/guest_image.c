@@ -34,6 +34,19 @@ static void page_table_rebuild(struct guest_image *image)
         page_table_mark(image, i);
 }
 
+/* Enter a region in the direct page tables, or remove it. */
+static void direct_pages(struct guest_image *image, const struct guest_region *r, bool present)
+{
+    if (!image->read_pages || !image->write_pages)
+        return;
+    const uint64_t end = (uint64_t)r->base + r->size;
+    for (uint64_t page = ((uint64_t)r->base + 4095) >> 12; (page + 1) << 12 <= end; ++page) {
+        uint8_t *data = present ? r->data + ((page << 12) - r->base) : NULL;
+        image->read_pages[page] = data;
+        image->write_pages[page] = r->writable ? data : NULL;
+    }
+}
+
 static uint64_t read_be(const uint8_t *data, size_t size)
 {
     if (size == 4) {
@@ -74,6 +87,9 @@ bool guest_map(struct guest_image *image, uint32_t address, uint32_t size, bool 
         if (!image->page_table)
             return false;
         memset(image->page_table, 0xff, GUEST_PAGE_COUNT * sizeof(uint16_t));
+        /* Only an optimization, so doing without them is fine. */
+        image->read_pages = calloc((size_t)1 << 20, sizeof *image->read_pages);
+        image->write_pages = calloc((size_t)1 << 20, sizeof *image->write_pages);
     }
 
     uint8_t *data = calloc(size, 1);
@@ -83,6 +99,7 @@ bool guest_map(struct guest_image *image, uint32_t address, uint32_t size, bool 
     const size_t idx = image->count++;
     image->regions[idx] = (struct guest_region){address, size, data, writable};
     page_table_mark(image, idx);
+    direct_pages(image, &image->regions[idx], true);
     __atomic_add_fetch(&image->generation, 1, __ATOMIC_SEQ_CST);
     return true;
 }
@@ -94,6 +111,7 @@ bool guest_unmap(struct guest_image *image, uint32_t address)
             continue;
         uint8_t *data = image->regions[index].data;
         __atomic_add_fetch(&image->generation, 1, __ATOMIC_SEQ_CST);
+        direct_pages(image, &image->regions[index], false);
         image->regions[index] = image->regions[--image->count];
         page_table_rebuild(image);
         __atomic_add_fetch(&image->generation, 1, __ATOMIC_SEQ_CST);
@@ -108,11 +126,16 @@ void guest_release(struct guest_image *image)
     for (size_t index = 0; index < image->count; ++index)
         free(image->regions[index].data);
     free(image->page_table);
+    free(image->read_pages);
+    free(image->write_pages);
     *image = (struct guest_image){0};
 }
 
 uint8_t *guest_span(struct guest_image *image, uint64_t address, size_t size, bool write)
 {
+    uint8_t *direct = guest_page_span(write ? image->write_pages : image->read_pages, address, size);
+    if (direct)
+        return direct;
     if (image->page_table && address < UINT64_C(0x100000000)) {
         const uint16_t slot = image->page_table[address >> 16];
         if (slot < image->count) {

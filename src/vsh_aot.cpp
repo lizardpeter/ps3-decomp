@@ -78,10 +78,13 @@ struct Dispatch {
     VshAvManager av{};
     std::mutex execution;
     std::condition_variable changed;
+    /* The RSX runs as soon as the guest moves its FIFO's put pointer. */
+    std::condition_variable rsx_kick;
     uint64_t next_wait_order{};
     std::unique_ptr<VshSpu> spu;
 };
 
+uint64_t rsx_put; /* where the FIFO's put pointer is, or 0 */
 thread_local Dispatch *active;
 thread_local PpuRunner *current;
 thread_local std::unique_lock<std::mutex> *execution_lock;
@@ -114,29 +117,62 @@ extern "C" [[noreturn]] void vsh_aot_stop(ppu_context *ctx, uint64_t address, co
     std::longjmp(current->halt, 1);
 }
 
-static uint64_t read_memory(uint64_t address, size_t size)
+/* Every guest load and store comes through here, so pages with a direct host address go first. */
+static uint8_t *const *read_pages, *const *write_pages;
+
+template <typename T>
+static T swapped(T value)
 {
-    const uint64_t value = guest_read(active->memory, address, size);
-    if (active->memory->faulted)
-        vsh_aot_stop(&current->cpu, current->cpu.cia, "guest read fault");
-    return value;
+    if constexpr (sizeof(T) == 8)
+        return __builtin_bswap64(value);
+    else if constexpr (sizeof(T) == 4)
+        return __builtin_bswap32(value);
+    else if constexpr (sizeof(T) == 2)
+        return __builtin_bswap16(value);
+    else
+        return value;
 }
 
-static void write_memory(uint64_t address, size_t size, uint64_t value)
+template <typename T>
+static inline T read_memory(uint64_t address)
 {
-    guest_write(active->memory, address, size, value);
+    if (const uint8_t *data = guest_page_span(read_pages, address, sizeof(T))) [[likely]] {
+        T value;
+        std::memcpy(&value, data, sizeof value);
+        return swapped(value);
+    }
+    const uint64_t value = guest_read(active->memory, address, sizeof(T));
+    if (active->memory->faulted)
+        vsh_aot_stop(&current->cpu, current->cpu.cia, "guest read fault");
+    return static_cast<T>(value);
+}
+
+template <typename T>
+static inline void write_memory(uint64_t address, T value)
+{
+    if (uint8_t *data = guest_page_span(write_pages, address, sizeof(T))) [[likely]] {
+        value = swapped(value);
+        std::memcpy(data, &value, sizeof value);
+        return;
+    }
+    guest_write(active->memory, address, sizeof(T), value);
     if (active->memory->faulted)
         vsh_aot_stop(&current->cpu, current->cpu.cia, "guest write fault");
 }
 
-extern "C" uint8_t vm_read8(uint64_t address) { return static_cast<uint8_t>(read_memory(address, 1)); }
-extern "C" uint16_t vm_read16(uint64_t address) { return static_cast<uint16_t>(read_memory(address, 2)); }
-extern "C" uint32_t vm_read32(uint64_t address) { return static_cast<uint32_t>(read_memory(address, 4)); }
-extern "C" uint64_t vm_read64(uint64_t address) { return read_memory(address, 8); }
-extern "C" void vm_write8(uint64_t address, uint8_t value) { write_memory(address, 1, value); }
-extern "C" void vm_write16(uint64_t address, uint16_t value) { write_memory(address, 2, value); }
-extern "C" void vm_write32(uint64_t address, uint32_t value) { write_memory(address, 4, value); }
-extern "C" void vm_write64(uint64_t address, uint64_t value) { write_memory(address, 8, value); }
+extern "C" uint8_t vm_read8(uint64_t address) { return read_memory<uint8_t>(address); }
+extern "C" uint16_t vm_read16(uint64_t address) { return read_memory<uint16_t>(address); }
+extern "C" uint32_t vm_read32(uint64_t address) { return read_memory<uint32_t>(address); }
+extern "C" uint64_t vm_read64(uint64_t address) { return read_memory<uint64_t>(address); }
+extern "C" void vm_write8(uint64_t address, uint8_t value) { write_memory(address, value); }
+extern "C" void vm_write16(uint64_t address, uint16_t value) { write_memory(address, value); }
+extern "C" void vm_write32(uint64_t address, uint32_t value)
+{
+    write_memory(address, value);
+    if (address == rsx_put) [[unlikely]]
+        active->rsx_kick.notify_one();
+}
+extern "C" void vm_write64(uint64_t address, uint64_t value) { write_memory(address, value); }
 
 extern "C" void vm_raw_read_bytes(uint64_t address, void *dst, size_t size)
 {
@@ -1179,6 +1215,7 @@ static void dispatch(Dispatch *state, uint32_t address)
         uint32_t call_ret = 0;
         uint32_t jts_ret = 0;
         bool in_call = false;
+        bool fifo_stalled = false; /* at a jump to itself */
         struct PadScriptEntry {
             uint32_t start_flip;
             uint32_t end_flip;
@@ -1224,12 +1261,35 @@ static void dispatch(Dispatch *state, uint32_t address)
             }
             return 0;
         };
+        /* The display runs at 59.94 Hz no matter how long the RSX and the PPU take. */
+        constexpr auto vblank_period = std::chrono::nanoseconds(16683333);
+        auto next_vblank = Clock::now() + vblank_period;
+        uint32_t flipped_heads = 0; /* not yet reported */
         while (true) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(16));
             std::unique_lock lock(state->execution);
+            const auto fifo_waiting = [&] {
+                const uint64_t put = rsx_put;
+                return state->shutting_down || (put && guest_span(state->memory, put, 8, false)
+                    && guest_read(state->memory, put, 4) != guest_read(state->memory, put + 4, 4));
+            };
+            /* An SPU can move the pointer or release a stalled FIFO without a kick, so look again after 1 ms. */
+            const auto until = std::min(next_vblank, Clock::now() + std::chrono::milliseconds(1));
+            if (fifo_stalled)
+                state->rsx_kick.wait_until(lock, until);
+            else
+                state->rsx_kick.wait_until(lock, until, fifo_waiting);
             if (state->shutting_down)
                 break;
-            if (!state->lv2->pad_connect_sent &&
+            const auto now = Clock::now();
+            const bool tick = now >= next_vblank;
+            if (tick) {
+                next_vblank += vblank_period;
+                if (next_vblank < now)
+                    next_vblank = now + vblank_period; /* do not make up for missed ones */
+            }
+            if (!tick) {
+                /* The pads are read once per vblank. */
+            } else if (!state->lv2->pad_connect_sent &&
                 state->lv2->pad_listener_handle != 0 &&
                 state->lv2->cfg_event_queue_id != 0) {
                 state->lv2->pad_connect_sent = true;
@@ -1275,19 +1335,21 @@ static void dispatch(Dispatch *state, uint32_t address)
                     state->event_queues[cfg_qid].push_back(bt_msg);
                 }
             }
-            uint16_t b0 = 0, b2 = 0, b3 = 0;
-            for (const auto &e : pad_script) {
-                if (flip_count >= e.start_flip && flip_count < e.end_flip) {
-                    b0 |= e.btn0;
-                    b2 |= e.btn2;
-                    b3 |= e.btn3;
+            if (tick) {
+                uint16_t b0 = 0, b2 = 0, b3 = 0;
+                for (const auto &e : pad_script) {
+                    if (flip_count >= e.start_flip && flip_count < e.end_flip) {
+                        b0 |= e.btn0;
+                        b2 |= e.btn2;
+                        b3 |= e.btn3;
+                    }
                 }
+                if (!display.poll_input(b0, b2, b3))
+                    std::_Exit(0);
+                state->lv2->pad_btn0 = b0;
+                state->lv2->pad_btn2 = b2;
+                state->lv2->pad_btn3 = b3;
             }
-            if (!display.poll_input(b0, b2, b3))
-                std::_Exit(0);
-            state->lv2->pad_btn0 = b0;
-            state->lv2->pad_btn2 = b2;
-            state->lv2->pad_btn3 = b3;
             const uint32_t qid = state->lv2->rsx_event_queue_id;
             if (!qid)
                 continue;
@@ -1295,6 +1357,8 @@ static void dispatch(Dispatch *state, uint32_t address)
             const uint32_t drv = state->lv2->rsx_drv_info;
             const uint32_t reports = UINT32_C(0x40300000);
             bool flipped = false;
+            rsx_put = dma ? dma + 0x40u : 0;
+            fifo_stalled = false;
             if (dma && guest_span(state->memory, dma + 0x40, 12, true)) {
                 const uint32_t put = static_cast<uint32_t>(guest_read(state->memory, dma + 0x40, 4));
                 uint32_t get = static_cast<uint32_t>(guest_read(state->memory, dma + 0x44, 4));
@@ -1335,6 +1399,7 @@ static void dispatch(Dispatch *state, uint32_t address)
                                     continue;
                                 }
                                 get = src;
+                                fifo_stalled = true;
                                 break;
                             }
                             if (src < 0x00400000u && target >= 0x00400000u)
@@ -1379,10 +1444,12 @@ static void dispatch(Dispatch *state, uint32_t address)
                                 if (fifo_kicks <= 10)
                                     std::printf("[RSX]   be_label[0x%x] = 0x%08x (raw 0x%08x)\n", sem_offset, swapped, arg);
                                 ++labels;
-                            } else if (method == 0xe924u || method == 0x3feacu || (method == 0x0100u && arg == 0x3feadu)) {
+                            } else if (method == 0xe920u || method == 0xe924u || method == 0x3feacu || (method == 0x0100u && arg == 0x3feadu)) {
                                 flipped = true;
+                                /* 0xe920 flips head 0 and 0xe924 head 1, which VSH uses. */
+                                flipped_heads |= method == 0xe924u ? 2 : 1;
                                 ++flip_count;
-                                rsx->on_flip(state->memory, state->lv2, method == 0xe924u ? arg : 0u);
+                                rsx->on_flip(state->memory, state->lv2, method == 0xe920u || method == 0xe924u ? arg : 0u);
                                 if (display.active() && rsx->wants_pixels)
                                     display.present(rsx->fb.data(), rsx->fb_w, rsx->fb_h);
                             } else {
@@ -1402,12 +1469,16 @@ static void dispatch(Dispatch *state, uint32_t address)
                     guest_write(state->memory, dma + 0x44, 4, get);
                 }
             }
+            if (!tick)
+                continue;
             ++vblank;
             if (drv && guest_span(state->memory, drv + 0x1040, 0x40, true)) {
                 guest_write(state->memory, drv + 0x1040, 4, 0); /* flip status = done */
                 guest_write(state->memory, drv + 0x1070, 4, static_cast<uint32_t>(vblank));
             }
-            const uint64_t intr_bits = UINT64_C(0x1) | (flipped ? UINT64_C(0x400) : UINT64_C(0));
+            /* Interrupt causes, by head: vblank is bits 0 and 1, a finished flip bits 3 and 4. */
+            const uint64_t intr_bits = UINT64_C(3) | static_cast<uint64_t>(flipped_heads) << 3;
+            flipped_heads = 0;
             const EventMessage msg{0, 0, intr_bits, 0};
             std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> waiters;
             const auto end = waiters_for(WaitKind::event_queue, qid, false, waiters);
@@ -1524,6 +1595,8 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
     }
     SpuCallbacks spu_callbacks(&state);
     state.spu = std::make_unique<VshSpu>(image, state.execution, spu_callbacks);
+    read_pages = image->read_pages;
+    write_pages = image->write_pages;
     active = &state;
     current = &state.main;
     current->id = LV2_BOOT_MAIN_PPU_ID;

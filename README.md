@@ -111,6 +111,7 @@ Default keyboard bindings in `PS3_VSH_WINDOW=1` mode:
 
 Useful headless / debugging environment variables:
 - `PS3_VSH_RENDERER=software` — draw on the CPU instead of with Vulkan.
+- `PS3_VSH_FPS=1` — log the frame rate every two seconds.
 - `PS3_VSH_FAST_RENDER=1` — with `PS3_VSH_DUMP_FROM_FRAME`, draws nothing before that frame.
 - `PS3_VSH_EXIT_AFTER_FRAME=<N>` — exit cleanly after `<N>` RSX flips.
 - `PS3_VSH_DUMP_FROM_FRAME=<N>` — dump PPM screenshots (`work/rsx_frame_<N>.ppm`) starting at frame `<N>` (every 10 frames).
