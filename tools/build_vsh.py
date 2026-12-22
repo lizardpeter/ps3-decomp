@@ -48,6 +48,9 @@ def main():
     cc = [args.zig, "cc"] if args.zig else [os.environ.get("CC", "cc")]
     cxx = [args.zig, "c++"] if args.zig else [os.environ.get("CXX", "c++")]
     target = ["-target", args.target] if args.target else []
+    if args.zig:
+        # Zig checks for undefined behavior in unoptimized files, and an optimized link lacks the runtime for it.
+        target.append("-fno-sanitize=undefined")
     objdir = output / "obj"
     objdir.mkdir(exist_ok=True)
     objects = []
