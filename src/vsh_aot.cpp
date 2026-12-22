@@ -29,6 +29,7 @@ constexpr uint32_t cell_einval = 0x80010002;
 constexpr uint32_t cell_esrch = 0x80010005;
 constexpr uint32_t cell_eperm = 0x80010009;
 constexpr uint32_t cell_ebusy = 0x8001000a;
+constexpr uint32_t cell_efault = 0x8001000d;
 constexpr uint32_t cell_etimedout = 0x8001000b;
 constexpr uint32_t cell_ecanceled = 0x80010013;
 
@@ -591,10 +592,9 @@ static void worker_entry(Dispatch *state, PpuRunner *worker, uint32_t address)
 /* Takes back an ended thread's slot, host thread and stack. */
 static void reclaim_worker(PpuRunner &worker)
 {
-    /* The host thread still needs the execution lock to finish. */
-    execution_lock->unlock();
+    /* Keep the execution lock, or another thread could reclaim this slot as well. The host thread
+     * set exited under it, so it has already let go of it for the last time. */
     worker.host.join();
-    execution_lock->lock();
     lv2_boot_release_ppu_thread(active->lv2, active->memory, worker.id);
     worker = PpuRunner{};
 }
@@ -691,6 +691,20 @@ extern "C" void lv2_syscall(ppu_context *ctx)
         active->lv2->threads[slot].flags &= ~UINT64_C(1);
         break;
     }
+    case 46: { /* sys_ppu_thread_get_join_state */
+        if (!guest_span(active->memory, object, 4, true)) {
+            ctx->gpr[3] = cell_efault;
+            break;
+        }
+        guest_write(active->memory, object, 4, current == &active->main || joinable(current->id));
+        ctx->gpr[3] = 0;
+        break;
+    }
+    case 379: /* sys_sm_shutdown: VSH has put its files in order by now */
+        std::printf("LV2 379 %s, operation 0x%" PRIx64 "\n", object & 0x200 ? "restarting: start the program again" : "power off",
+                    ctx->gpr[3]);
+        std::fflush(nullptr);
+        std::_Exit(0);
     case 52:
         for (auto &worker : active->workers)
             if (worker.id && worker.exited && !joinable(worker.id))
@@ -1344,8 +1358,11 @@ static void dispatch(Dispatch *state, uint32_t address)
                         b3 |= e.btn3;
                     }
                 }
-                if (!display.poll_input(b0, b2, b3))
+                if (!display.poll_input(b0, b2, b3)) {
+                    state->fs.power_off();
+                    std::fflush(nullptr);
                     std::_Exit(0);
+                }
                 state->lv2->pad_btn0 = b0;
                 state->lv2->pad_btn2 = b2;
                 state->lv2->pad_btn3 = b3;

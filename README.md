@@ -76,7 +76,7 @@ SPU threads run Sony's own SPU programs: the SPURS kernel, the wave, the boot an
 - **Vulkan** (`src/rsx_vulkan.cpp`) is the default. It needs a Vulkan 1.3 driver and loads it at run time. `src/rsx_spirv.cpp` translates VSH's own vertex and fragment programs to SPIR-V. VSH patches constants into its shader code, so those become uniforms, and each program is translated once. Render targets stay in GPU images. They are copied back to guest memory when a 2D copy, a vertex fetch, or an incompatible texture needs them: VSH reads small results back this way each frame, and the wave depends on one. Code that reads a render target directly with the CPU would see old data.
 - **Software** (in `src/vsh_rsx.cpp`) is the reference, and takes over when Vulkan is not available. `PS3_VSH_RENDERER=software` selects it.
 
-`tools/build_vsh.py` includes Vulkan when it finds the headers: on Linux from `libvulkan-dev`, elsewhere from the Vulkan SDK (`VULKAN_SDK`) or `--vulkan-headers DIR`. For a window on Windows, pass `--sdl2 DIR` with the `x86_64-w64-mingw32` folder of SDL's mingw development package.
+`tools/build_vsh.py` includes Vulkan when it finds the headers: on Linux from `libvulkan-dev`, elsewhere from the Vulkan SDK (`VULKAN_SDK`) or `--vulkan-headers DIR`. For a window on Windows, pass `--sdl2 DIR` with the `x86_64-w64-mingw32` folder of SDL's mingw development package. Send the log to a file when you run it (`> log.txt`), because a console window slows it down.
 
 To compare the renderers, record a frame with `PS3_VSH_RSX_CAPTURE=<N>` (this writes `work/capture-<N>.rsxcap`) and play it back:
 
@@ -89,7 +89,9 @@ On the captured XMB screens, the frames differ by at most 6 of 255 steps, with 0
 
 ### Known limits
 
-There is no sound (the audio SPU group is created, but nothing consumes its output) and no network. Speed on a real GPU has not been measured yet: development so far used a CPU Vulkan driver, which runs the XMB at about 3 frames per second at 1080p on two cores, against about 1 with the software renderer. The SPU interpreter and the lock that lets one PPU thread run at a time are the likely next limits.
+There is no sound (the audio SPU group is created, but nothing consumes its output) and no network. Speed on a real GPU has not been measured yet. Without drawing, the XMB runs at about 16 frames per second on two slow cores. Most of each frame is the wave, which the SPU interpreter computes, so translating SPU programs to native code is the next step. With a CPU Vulkan driver in place of the GPU, the same machine reaches about 4 frames per second at 1080p.
+
+Restarting from inside VSH does not finish. VSH offers it after an improper shutdown, so close the window to quit: that counts as turning the console off. After a crash, delete `tmp/turnoff` from the guest hard disk folder.
 
 ### Interactive live window (SDL2) & runtime flags
 

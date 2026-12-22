@@ -492,6 +492,14 @@ try {
 }
 
 /* Free bytes in total, and free bytes a process may use. */
+void VshFs::power_off() const
+{
+    /* VSH makes this file when it starts and removes it when it shuts down. */
+    std::error_code error;
+    if (!hdd0_root_.empty())
+        fs::remove(hdd0_root_ / "tmp" / "turnoff", error);
+}
+
 uint64_t VshFs::disk_size() const
 {
     std::error_code error;

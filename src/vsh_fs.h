@@ -24,6 +24,8 @@ public:
                         uint64_t out);
     uint32_t close_file(uint32_t fd);
     uint32_t stat_path(guest_image *memory, uint64_t path, uint64_t out);
+    /* The user turned the console off, so VSH does not check the disk at the next start. */
+    void power_off() const;
     /* Bytes on the host disk behind /dev_hdd0, or 0. */
     uint64_t disk_size() const;
     uint32_t disk_free(guest_image *memory, uint64_t path, uint64_t total, uint64_t available);
