@@ -9,6 +9,8 @@
 
 #pragma GCC diagnostic ignored "-Wpsabi" /* Vectors never cross a library boundary */
 
+struct SpuNative;
+
 /* A Cell SPU: 128 registers, 256 KB of local store and the instruction set.
  * Channels and stop instructions go to the derived class. */
 class SpuCore {
@@ -49,7 +51,11 @@ public:
     SpuCore();
     virtual ~SpuCore() = default;
 
-    /* Runs from pc until stop() returns false or a stop is requested. */
+    /* Programs that were translated ahead of time, up to a null pointer. Set this before any run(). */
+    static void set_programs(const SpuNative *const *programs);
+
+    /* Runs from pc until stop() returns false or a stop is requested. Code that matches a translated program
+     * runs natively, and anything else is interpreted. */
     void run();
 
     uint32_t preferred(int index) const { return r[index].u32[3]; }
@@ -65,23 +71,30 @@ public:
     uint32_t srr0{};
     bool interrupts{};
 
-protected:
-    void clear_stop();
+    /* Any thread: local store was written from outside, so the code that runs may have been replaced. */
+    void written(uint32_t address, uint32_t size);
+
+    /* For translated programs. */
+    bool attention() const { return attention_.load(std::memory_order_relaxed) != 0; }
+    bool stop_requested() const { return attention_.load(std::memory_order_relaxed) & stop_bit; }
     virtual uint32_t read_channel(uint32_t channel) = 0;
     virtual uint32_t channel_count(uint32_t channel) = 0;
     virtual void write_channel(uint32_t channel, uint32_t value) = 0;
+
+protected:
+    void clear_stop();
     /* pc is the address of the stop. Returns false to leave run(). */
     virtual bool stop(uint32_t code) = 0;
     virtual bool event_pending() = 0;
 
-    bool stop_requested() const { return attention_.load(std::memory_order_relaxed) & stop_bit; }
-
 private:
     struct Decoded;
-    static constexpr uint32_t stop_bit = 1, interrupt_bit = 2;
+    static constexpr uint32_t stop_bit = 1, interrupt_bit = 2, code_bit = 4;
     void enable_interrupts(bool enable);
     std::unique_ptr<Decoded[], void (*)(Decoded *)> decoded_;
     std::atomic<uint32_t> attention_{};
+    /* The code of the program that runs natively: first and last address in the low and high half. */
+    std::atomic<uint64_t> native_code_{};
 };
 
 #endif

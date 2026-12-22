@@ -404,10 +404,16 @@ bool VshSpu::Thread::copy(uint32_t command, uint32_t lsa, uint32_t ea, uint32_t 
         fault(to_memory ? "bad put" : "bad get", ea, size);
         return false;
     }
-    if (to_memory)
+    if (to_memory) {
         std::memmove(memory, local_store + lsa, size);
-    else
+        if (ea >= group_window)
+            for (const auto &peer : group.threads)
+                if (peer->index == (ea - group_window) / window_stride)
+                    peer->written(ea % window_stride, size);
+    } else {
         std::memmove(local_store + lsa, memory, size);
+        written(lsa, size);
+    }
     return true;
 }
 
@@ -489,6 +495,7 @@ void VshSpu::Thread::atomic(uint32_t command, uint32_t lsa, uint32_t ea)
             std::memcpy(reserved_line, line, line_size);
         }
         std::memcpy(local_store + lsa, reserved_line, line_size);
+        written(lsa, line_size);
         reserved = true;
         reservation = ea;
         atomic_stat = 4;
@@ -968,6 +975,7 @@ uint32_t VshSpu::call(uint64_t pc_, uint64_t number, const uint64_t args[8])
         if (number == 181) {
             for (uint32_t i = 0; i < size; ++i)
                 thread->local_store[address + i] = static_cast<uint8_t>(value >> (size - 1 - i) * 8);
+            thread->written(address, size);
             return 0;
         }
         if (!guest_span(memory_, args[2], 8, true))

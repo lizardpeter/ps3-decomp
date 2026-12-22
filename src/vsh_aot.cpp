@@ -4,6 +4,7 @@
 #include "vsh_av.h"
 #include "vsh_rsx.h"
 #include "vsh_spu.h"
+#include "spu_native.h"
 #include "vsh_display.h"
 #include "ppu_recomp.h"
 
@@ -1611,6 +1612,8 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
         return false;
     }
     SpuCallbacks spu_callbacks(&state);
+    if (!std::getenv("PS3_VSH_SPU_INTERPRET"))
+        SpuCore::set_programs(spu_native_programs);
     state.spu = std::make_unique<VshSpu>(image, state.execution, spu_callbacks);
     read_pages = image->read_pages;
     write_pages = image->write_pages;

@@ -67,7 +67,9 @@ A new guest flash then shows Sony's Initial Setup at 1920x1080, followed by the 
 
 ### SPUs
 
-SPU threads run Sony's own SPU programs: the SPURS kernel, the wave, the boot animation, JPEG decoding, and UI surfaces. `src/spu_core.cpp` interprets the instruction set, and `src/vsh_spu.cpp` provides DMA, atomics, events, and the LV2 thread group calls. Each SPU thread has its own host thread. PPU code runs under one execution lock, and SPU conditional stores take the same lock.
+SPU threads run Sony's own SPU programs: the SPURS kernel, the wave, the boot animation, JPEG decoding, and UI surfaces. `tools/spu_lift.py` translates those programs to C++ when the host is built, and `src/vsh_spu.cpp` provides DMA, atomics, events, and the LV2 thread group calls. Each SPU thread has its own host thread. PPU code runs under one execution lock, and SPU conditional stores take the same lock.
+
+A translated program is one function with a block per branch target. SPU programs load over each other at run time, so `src/spu_core.cpp` compares local store with the translated code before it enters a program, and looks again when a DMA transfer overwrites running code. Code without a translation goes to an interpreter that shares its instruction definitions (`src/spu_ops.h`), so both compute the same results. Nothing in the XMB screens tested so far needs it. The lifter covers the SPU programs in `vsh.elf`, `libsre`, `raf`, `libac3dec`, `libjpgdec` and `libpngdec`, and the wave's own in `lines.qrc` and `earth.qrc`. It reads the last two from `work/dev_flash/dev_flash`; pass `--dev-flash` to `tools/build_vsh.py` if they are elsewhere. Without them the wave is interpreted, at less than half the frame rate.
 
 ### Graphics
 
@@ -122,8 +124,9 @@ Useful headless / debugging environment variables:
 - `PS3_VSH_RSX_CAPTURE=<N>` — record frame `<N>` for `tests/rsx_replay.cpp`.
 - `PS3_VSH_VULKAN_VALIDATE=1` — run with the Vulkan validation layer. `PS3_VSH_VULKAN_TRACE=1` logs copies back to guest memory, and `PS3_VSH_SPIRV_DUMP=<DIR>` keeps the translated shaders.
 - `PS3_VSH_SPU_TRACE=1` — log SPU thread exits and interrupt mailbox calls.
+- `PS3_VSH_SPU_CHECK=1` — report SPU code that has no translation. `PS3_VSH_SPU_INTERPRET=1` interprets all of it.
 
-`tests/rsx_test.cpp` checks the renderers on hand-assembled programs, and with `--vulkan` runs every shader instruction with random operands on both. `tests/spu_test.cpp` checks the SPUs, including atomics between two threads. The first comment of each has the build command.
+`tests/rsx_test.cpp` checks the renderers on hand-assembled programs, and with `--vulkan` runs every shader instruction with random operands on both. `tests/spu_test.cpp` checks the SPUs, including atomics between two threads. `tests/spu_native_test.cpp` runs the translated SPU programs from random states and compares registers, memory and channel operations with the interpreter. The first comment of each has the build command.
 
 ## Prepare the original XMB modules
 

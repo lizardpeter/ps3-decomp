@@ -28,6 +28,8 @@ def main():
                         help="SDL2 for the window, as unpacked from SDL2-devel-VERSION-mingw (the x86_64-w64-mingw32 folder)")
     parser.add_argument("--vulkan-headers", type=Path, metavar="DIR",
                         help="folder that holds vulkan/vulkan_core.h, such as the include folder of the Vulkan SDK")
+    parser.add_argument("--dev-flash", type=Path, metavar="DIR", default=ROOT / "work" / "dev_flash" / "dev_flash",
+                        help="unpacked dev_flash folder, for the SPU programs that are stored with the wave's graphics")
     parser.add_argument("--expand", action="append", default=[], help="additional guest entry to lift")
     args = parser.parse_args()
     if args.target and not args.zig:
@@ -134,13 +136,39 @@ def main():
     if args.cpu:
         cpu = ["-mcpu=" + args.cpu.replace("-", "_")] if args.zig else ["-march=" + args.cpu]
 
+    # SPU programs. Any that are missing here run in the interpreter.
+    qgl = args.dev_flash / "vsh" / "resource" / "qgl"
+    resources = [path for path in (qgl / "lines.qrc", qgl / "earth.qrc") if path.exists()]
+    if not resources:
+        print(f"No {qgl / 'lines.qrc'}: the wave's SPU programs will be interpreted, which is slow. See --dev-flash.")
+    spu_dir = output / "spu"
+    subprocess.run([sys.executable, str(ROOT / "tools" / "spu_lift.py"), "--output", str(spu_dir),
+                    *map(str, (args.elf, *args.prx_elf, *resources))], check=True)
+    spu_objdir = objdir / ("spu-" + (args.cpu or "x86-64"))
+    spu_objdir.mkdir(exist_ok=True)
+    headers_time = max((ROOT / "src" / name).stat().st_mtime for name in ("spu_core.h", "spu_native.h", "spu_ops.h"))
+    spu_objs, spu_jobs = [], []
+    for src in sorted(spu_dir.glob("spu_*.cpp")):
+        obj = spu_objdir / (src.stem + ".o")
+        spu_objs.append(str(obj))
+        if not obj.exists() or obj.stat().st_mtime < max(src.stat().st_mtime, headers_time):
+            spu_jobs.append((src, obj))
+    if spu_jobs:
+        print(f"Compiling {len(spu_jobs)}/{len(spu_objs)} SPU programs...")
+
+        def compile_spu(job):
+            subprocess.run([*cxx_common, "-O2", *cpu, "-Wno-psabi", "-frounding-math", "-ffp-contract=off",
+                            "-c", str(job[0]), "-o", str(job[1])], check=True)
+        with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
+            list(pool.map(compile_spu, spu_jobs))
+
     executable = output / ("ps3-vsh-boot.exe" if windows else "ps3-vsh-boot")
     subprocess.run([
         *cxx_common, "-O3", *cpu, "-Wno-psabi",
         *(str(ROOT / "src" / f"{name}.cpp") for name in (
             "vsh_aot", "vsh_prx", "vsh_fs", "vsh_av", "vsh_spu", "vsh_rsx", "vsh_display", "spu_core",
             "rsx_state", "rsx_capture", "rsx_shader", "rsx_texture", "rsx_spirv", "rsx_vulkan")),
-        *shard_objs, str(prx_obj), *objects,
+        *shard_objs, *spu_objs, str(prx_obj), *objects,
         *sdl_flags, *vulkan_flags, *([] if windows else ["-ldl"]),
         "-o", str(executable),
     ], check=True)
