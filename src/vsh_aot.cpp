@@ -1045,7 +1045,7 @@ extern "C" void lv2_syscall(ppu_context *ctx)
             vsh_aot_stop(ctx, ctx->cia, "guest unlink mount required");
         break;
     case 817:
-        ctx->gpr[3] = VshFs::control(active->memory, object, static_cast<uint32_t>(ctx->gpr[4]),
+        ctx->gpr[3] = active->fs.control(active->memory, object, static_cast<uint32_t>(ctx->gpr[4]),
                                     ctx->gpr[5], ctx->gpr[6]);
         break;
     case 818:

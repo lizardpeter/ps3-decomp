@@ -150,12 +150,67 @@ uint32_t VshFs::mount_request(guest_image *memory, const uint64_t args[3])
     return not_implemented;
 }
 
+/* cellFsGetFreeSize: path at 0xc, then a result code, block size and 64-bit block count from 0x18. */
+uint32_t VshFs::free_size(guest_image *memory, uint64_t argument, uint64_t size) const
+try {
+    constexpr uint32_t block = 4096;
+    if (size < 0x28)
+        return invalid_argument;
+    if (!guest_span(memory, argument, size, true))
+        return bad_address;
+    std::string path;
+    if (const auto result = read_guest_string(memory, guest_read(memory, argument + 0xc, 4), path))
+        return result;
+    ResolvedPath resolved;
+    if (const auto result = resolve_path(path, false, resolved))
+        return result;
+    guest_write(memory, argument + 0x18, 4, 0);
+    guest_write(memory, argument + 0x1c, 4, block);
+    guest_write(memory, argument + 0x20, 8, fs::space(resolved.host).available / block);
+    return 0;
+} catch (const fs::filesystem_error &error) {
+    return file_error(error.code());
+}
+
+/* cellFsAllocateFileAreaWithoutZeroFill: header {0x28, 0x10, 0x20}, path size and address,
+ * 64-bit file size at 0x18, then a result code. */
+uint32_t VshFs::allocate_area(guest_image *memory, uint64_t argument, uint64_t size) const
+try {
+    if (size != 0x28)
+        return invalid_argument;
+    if (!guest_span(memory, argument, size, true))
+        return bad_address;
+    if (guest_read(memory, argument, 4) != size || guest_read(memory, argument + 4, 4) != 0x10
+        || guest_read(memory, argument + 8, 4) != 0x20)
+        return invalid_argument;
+    std::string path;
+    if (const auto result = read_guest_string(memory, guest_read(memory, argument + 0x10, 4), path))
+        return result;
+    ResolvedPath resolved;
+    if (const auto result = resolve_path(path, false, resolved))
+        return result;
+    if (!resolved.writable)
+        return access_denied;
+    const uint64_t wanted = guest_read(memory, argument + 0x18, 8);
+    std::printf("  Allocate %llu bytes for %s\n", static_cast<unsigned long long>(wanted), path.c_str());
+    if (fs::file_size(resolved.host) < wanted)
+        fs::resize_file(resolved.host, wanted);
+    guest_write(memory, argument + 0x20, 4, 0);
+    return 0;
+} catch (const fs::filesystem_error &error) {
+    return file_error(error.code());
+}
+
 uint32_t VshFs::control(guest_image *memory, uint32_t fd, uint32_t operation, uint64_t argument,
                         uint64_t size)
 {
     std::printf("LV2 817 sys_fs_fcntl op 0x%08x\n", static_cast<unsigned>(operation));
     if ((operation & 0xffffff00u) == 0x80000000u)
         return 0;
+    if (operation == 0xc0000002)
+        return free_size(memory, argument, size);
+    if (operation == 0xe0000017)
+        return allocate_area(memory, argument, size);
     if (operation != 0xc0000006 && (operation & 0xffffff00u) == 0xc0000000u)
         return 0;
     if (operation != 0xc0000006 || fd != UINT32_MAX)

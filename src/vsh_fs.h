@@ -13,8 +13,8 @@ class VshFs {
 public:
     ~VshFs();
     uint32_t mount_request(guest_image *memory, const uint64_t args[3]);
-    static uint32_t control(guest_image *memory, uint32_t fd, uint32_t operation, uint64_t argument,
-                            uint64_t size);
+    uint32_t control(guest_image *memory, uint32_t fd, uint32_t operation, uint64_t argument,
+                     uint64_t size);
     bool configure(const char *flash_root, const char *flash2_root, const char *flash3_root,
                    const char *hdd0_root);
     uint32_t open_file(guest_image *memory, const uint64_t args[6]);
@@ -39,6 +39,8 @@ public:
     uint32_t close_directory(uint32_t fd);
 
 private:
+    uint32_t allocate_area(guest_image *memory, uint64_t argument, uint64_t size) const;
+    uint32_t free_size(guest_image *memory, uint64_t argument, uint64_t size) const;
     struct Entry {
         std::string name;
         uint8_t type;
