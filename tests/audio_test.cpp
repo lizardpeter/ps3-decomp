@@ -30,6 +30,7 @@ void check(const char *what, bool good, double value)
 struct Guest {
     guest_image image{};
     ExecutionLock execution;
+    std::atomic<bool> mixing{};
     VshAudio audio;
     double rate, tone = 1000;
     uint32_t bytes, stream, length = 8, next{};
@@ -42,7 +43,7 @@ struct Guest {
                     order &= queue == 0x101 && event.source == 0x8000000000400100 && event.data1 == 0;
                     ++events;
                     write(2);
-                }),
+                }, mixing),
           rate(rate_), bytes(bytes_), stream(stream_)
     {
         const std::lock_guard lock(execution);

@@ -33,6 +33,21 @@ public:
         return hosts_.load(std::memory_order_relaxed) || best_.load(std::memory_order_relaxed) < priority;
     }
 
+    /* Whether any woken PPU thread waits for the lock. */
+    bool shared() const { return best_.load(std::memory_order_relaxed) != nobody; }
+
+    /* Lets the next woken PPU thread run. Lock held, and again afterwards. */
+    void take_turns()
+    {
+        const uint32_t turn = turns_;
+        mutex_.unlock();
+        turns_.wait(turn);
+        mutex_.lock();
+    }
+
+    /* A woken PPU thread runs. Lock held. */
+    void arrived() { passed(); }
+
     /* Lets the more urgent threads run. Call it with the lock held; it is held again afterwards. */
     void give_way(int32_t priority)
     {
@@ -42,12 +57,8 @@ public:
         mutex_.lock();
     }
 
-    /* The most urgent PPU thread that has been woken and has not run yet, or nobody. Lock held. */
-    void set_best(int32_t priority)
-    {
-        if (best_.exchange(priority) < priority)
-            passed();
-    }
+    /* The most urgent PPU thread that was woken and has not run since, or nobody. Lock held. */
+    void set_best(int32_t priority) { best_ = priority; }
 
 private:
     void passed()

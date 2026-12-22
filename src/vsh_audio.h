@@ -35,10 +35,16 @@ public:
     /* deliver() sends an event to a guest queue, with the execution lock held. */
     using Deliver = std::function<void(uint32_t queue, const Event &event)>;
 
-    VshAudio(guest_image *memory, ExecutionLock &execution, Deliver deliver);
+    /* mixing is true while VSH's sound threads handle an interrupt. Call settled() when it becomes false. */
+    VshAudio(guest_image *memory, ExecutionLock &execution, Deliver deliver, const std::atomic<bool> &mixing);
     ~VshAudio();
     VshAudio(const VshAudio &) = delete;
     VshAudio &operator=(const VshAudio &) = delete;
+    void settled()
+    {
+        ++settled_;
+        settled_.notify_one();
+    }
 
     static bool handles(uint64_t number) { return number >= 650 && number <= 659; }
     /* Both with the execution lock held. */
@@ -61,13 +67,14 @@ private:
     void restart(bool playing);
     uint32_t field(uint32_t offset) const;
     void set_field(uint32_t offset, uint32_t value);
-    void finish_block(size_t port, uint64_t time);
+    bool finish_block(size_t port, uint64_t time);
     size_t queued() const;
     void capture(const float *stereo, size_t frames);
 
     guest_image *memory_;
     ExecutionLock &execution_;
     Deliver deliver_;
+    const std::atomic<bool> &mixing_;
 
     /* Guest state, under the execution lock. */
     bool initialized_{}, mapped_{}, connected_{}, prepared_{};
@@ -76,11 +83,12 @@ private:
     /* What the DMA thread needs, packed into one word: see pack(). */
     std::atomic<uint32_t> mode_{};
     std::atomic<bool> started_{}, quit_{};
-    std::atomic<uint32_t> wake_{};
-    /* Blocks that were read since the start, and those that VSH was told about. VSH can take a while to get its
-     * turn, and meanwhile the next blocks play. */
+    std::atomic<uint32_t> wake_{}, settled_{};
+    /* Blocks that were read since the start, and those that VSH is done with. VSH has the time of two blocks to
+     * mix the next ones. On a PS3 its threads run at once, but here they can have to wait for their turn, and the
+     * next block waits with them. What is queued for the device covers that. */
     std::atomic<uint32_t> taken_{}, finished_{};
-    std::array<std::atomic<uint64_t>, 16> times_{};
+    std::atomic<uint64_t> time_{}; /* when the last block was read */
     uint32_t next_{};  /* the entry to read */
     std::mutex dma_;   /* held while a block is read; taken after the execution lock */
     float gain_{};
@@ -95,7 +103,7 @@ private:
     /* The sound device's thread only. */
     bool playing_{};
     std::atomic<uint32_t> dropouts_{};
-    uint32_t cushion_{}; /* frames queued beyond the need, against dropouts */
+    uint32_t cushion_{1024}; /* frames queued beyond the need, against dropouts; starts high, as booting is busy */
     size_t spare_{SIZE_MAX}, calm_frames_{};
     uint32_t calm_seconds_{5};
     double position_{};

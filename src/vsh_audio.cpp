@@ -117,8 +117,8 @@ std::vector<float> make_filter(double ratio)
 
 }
 
-VshAudio::VshAudio(guest_image *memory, ExecutionLock &execution, Deliver deliver)
-    : memory_(memory), execution_(execution), deliver_(std::move(deliver)), mode_(pack({})), fifo_(fifo_frames * 2)
+VshAudio::VshAudio(guest_image *memory, ExecutionLock &execution, Deliver deliver, const std::atomic<bool> &mixing)
+    : memory_(memory), execution_(execution), deliver_(std::move(deliver)), mixing_(mixing), mode_(pack({})), fifo_(fifo_frames * 2)
 {
     if (const char *path = std::getenv("PS3_VSH_AUDIO_CAPTURE")) {
         capture_ = std::fopen(path, "wb");
@@ -133,8 +133,14 @@ VshAudio::~VshAudio()
     ++wake_;
     wake_.notify_one();
     output_.reset();
-    ++taken_;
+    settled();
+    {
+        const std::lock_guard lock(dma_);
+        ++taken_;
+        finished_ = taken_.load();
+    }
     taken_.notify_all();
+    finished_.notify_all();
     for (std::thread *thread : {&thread_, &interrupt_thread_})
         if (thread->joinable())
             thread->join();
@@ -173,6 +179,7 @@ void VshAudio::restart(bool playing)
     const std::lock_guard lock(dma_);
     started_ = playing;
     finished_ = taken_.load(); /* counts on, as the interrupt thread waits for a change */
+    finished_.notify_one();
     next_ = 0;
 }
 
@@ -305,12 +312,16 @@ void VshAudio::run()
             timer.sleep_until(next);
             continue;
         }
+        if (const uint32_t finished = finished_; finished != taken_) {
+            finished_.wait(finished); /* VSH is still busy with the last block */
+            continue;
+        }
         if (!play_block()) {
-            timer.sleep_until(Clock::now() + std::chrono::microseconds(500)); /* VSH is still mixing */
+            timer.sleep_until(Clock::now() + std::chrono::microseconds(500)); /* nothing to play yet */
             continue;
         }
         const std::chrono::duration<double> block(pieces * channel_bytes / static_cast<double>(mode.sample_bytes) / mode.rate);
-        const double pace = ready < wanted / 4 ? 0.7 : 0.97; /* faster after a delay */
+        const double pace = ready < wanted / 2 ? 0.7 : 0.97; /* faster after a delay */
         next = std::max(next, Clock::now() - std::chrono::duration_cast<Clock::duration>(block))
             + std::chrono::duration_cast<Clock::duration>(block * pace);
     }
@@ -325,7 +336,7 @@ bool VshAudio::play_block()
     const uint32_t serial = ring(0);
     const uint32_t length = std::clamp<uint32_t>(field(serial + ring_length), 1, entry_count);
     const uint32_t at = serial + ring_entries + next_ % length * 0x20;
-    if (!field(serial + ring_active) || taken_ - finished_ >= length || !(field(at + entry_valid) & 1))
+    if (!field(serial + ring_active) || taken_ != finished_ || !(field(at + entry_valid) & 1))
         return false;
     std::atomic_thread_fence(std::memory_order_acquire);
 
@@ -365,15 +376,16 @@ bool VshAudio::play_block()
     }
 
     next_ = (next_ + 1) % length;
-    times_[taken_ % times_.size()] = ppu_timebase_now();
+    time_ = ppu_timebase_now();
     ++taken_;
     taken_.notify_one();
     return true;
 }
 
-/* Tells VSH about played blocks. */
+/* Tells VSH about each block, and waits until it has dealt with it. */
 void VshAudio::interrupt()
 {
+    using Clock = std::chrono::steady_clock;
     set_host_priority(0);
     while (!quit_) {
         const uint32_t taken = taken_;
@@ -381,23 +393,35 @@ void VshAudio::interrupt()
             taken_.wait(taken);
             continue;
         }
-        const std::lock_guard lock(execution_);
-        while (!quit_ && finished_ != taken_) {
+        bool told = false;
+        {
+            const std::lock_guard lock(execution_);
             if (connected_)
                 for (size_t port = 0; port < port_count; ++port)
-                    finish_block(port, times_[finished_ % times_.size()]);
-            ++finished_;
+                    told |= finish_block(port, time_);
+        }
+        /* A thread that never settles must not stop the sound: pull() wakes this one too. */
+        for (const auto limit = Clock::now() + std::chrono::milliseconds(20); told && !quit_ && Clock::now() < limit;) {
+            const uint32_t seen = settled_;
+            if (!mixing_)
+                break;
+            settled_.wait(seen);
+        }
+        const std::lock_guard lock(dma_);
+        if (taken_ == taken) {
+            finished_ = taken;
+            finished_.notify_one();
         }
     }
 }
 
-/* The interrupt after a block, as LV1 and LV2 handle it. */
-void VshAudio::finish_block(size_t port, uint64_t time)
+/* The interrupt after a block, as LV1 and LV2 handle it. Returns whether VSH got an event. */
+bool VshAudio::finish_block(size_t port, uint64_t time)
 {
     const uint32_t base = ring(port), length = std::clamp<uint32_t>(field(base + ring_length), 1, entry_count);
     const uint32_t read = std::min(field(base + ring_read), length - 1), entry = base + ring_entries + read * 0x20;
     if (!field(base + ring_active) || !(field(entry + entry_valid) & 1))
-        return;
+        return false;
     /* With more than two entries, the event reports the one before. */
     const uint32_t behind = length > 2;
     const uint32_t stamped = base + ring_entries + (read + length * 2 - behind - 1) % length * 0x20;
@@ -409,10 +433,11 @@ void VshAudio::finish_block(size_t port, uint64_t time)
     set_field(base + ring_notify, notify);
     set_field(base + ring_read, (read + 1) % length);
     if ((behind ^ notify) != 0)
-        return;
+        return false;
     const uint32_t reported = base + ring_entries + (read + length - behind) % length * 0x20;
     const auto wide = [&](uint32_t offset) { return static_cast<uint64_t>(field(reported + offset)) << 32 | field(reported + offset + 4); };
     deliver_(queues_[port], {0x8000000000400100 + port * 0x100, port, wide(entry_block), wide(entry_time)});
+    return true;
 }
 
 void VshAudio::pull(float *stereo, size_t frames, uint32_t rate)
@@ -484,6 +509,7 @@ void VshAudio::pull(float *stereo, size_t frames, uint32_t rate)
     }
     ++wake_;
     wake_.notify_one();
+    settled();
 }
 
 /* A float WAV file. Its header is right after every second, however the program ends. */

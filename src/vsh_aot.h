@@ -13,6 +13,8 @@ struct boot_thread {
 extern "C" {
 #endif
 
+/* What a restart from inside VSH starts again; the arguments must stay valid. */
+void vsh_aot_command_line(char *const *arguments);
 bool vsh_aot_verify_image(struct guest_image *image);
 bool vsh_aot_run(struct boot_thread *thread, struct guest_image *image, struct lv2_boot *lv2,
                  const char *flash_root, const char *flash2_root, const char *flash3_root,

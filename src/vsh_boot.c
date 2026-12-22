@@ -574,6 +574,9 @@ int main(int argc, char **argv)
 #endif
         return 2;
     }
+#ifdef PS3_VSH_AOT
+    vsh_aot_command_line(argv);
+#endif
     struct guest_image memory = {0};
     if (!guest_load_vsh(&memory, argv[1])) {
         fprintf(stderr, "Could not load a matching retail 4.93 VSH ELF: %s\n", argv[1]);

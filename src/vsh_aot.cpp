@@ -4,6 +4,7 @@
 #include "vsh_av.h"
 #include "vsh_rsx.h"
 #include "execution_lock.h"
+#include "host_restart.h"
 #include "host_thread.h"
 #include "vsh_audio.h"
 #include "vsh_spu.h"
@@ -37,6 +38,8 @@ constexpr uint32_t cell_ebusy = 0x8001000a;
 constexpr uint32_t cell_efault = 0x8001000d;
 constexpr uint32_t cell_etimedout = 0x8001000b;
 constexpr uint32_t cell_ecanceled = 0x80010013;
+constexpr uint32_t cell_eisconn = 0x80010015;
+constexpr uint32_t cell_enotconn = 0x80010016;
 
 enum class WaitKind { none, mutex, condition, semaphore, event_queue, event_flag, light_mutex, light_condition, rwlock, spu_group };
 
@@ -60,7 +63,7 @@ struct PpuRunner {
     Clock::time_point deadline{Clock::time_point::max()};
     uint64_t wait_order{};
     uint32_t wait_id{};
-    lv2_mutex *mutex{};
+    uint32_t lock_depth{1}; /* of the mutex that this thread waits for */
     EventMessage received_event{};
     bool queue_destroyed{};
     uint64_t wait_bitptn{};
@@ -69,7 +72,8 @@ struct PpuRunner {
     uint32_t light_result{};
     /* While blocked, wake is signalled once the thread can go on. It then counts as woken until it runs. */
     std::condition_variable wake;
-    bool blocked{}, woken{};
+    bool blocked{}, woken{}; /* woken also while it gives way */
+    Clock::time_point running_since{};
     const bool *watched{}; /* waits for this to become true */
 };
 
@@ -79,6 +83,14 @@ struct Dispatch;
 struct Changes {
     Dispatch *state;
     void notify_all();
+};
+
+/* sys_timer: sends an event at a time, or again and again. Times are in microseconds, as the guest sees them. */
+struct GuestTimer {
+    uint32_t queue{};
+    uint64_t source{}, data1{}, data2{};
+    uint64_t expires{}, period{};
+    bool running{};
 };
 
 struct Dispatch {
@@ -98,11 +110,17 @@ struct Dispatch {
     ExecutionLock execution;
     Changes changed{this};
     std::condition_variable spu_changed; /* for SPU threads that wait in LV2 */
+    /* Whether a system thread has work, or a sound thread waits for the SPUs to do it. LV2 runs those at once. */
+    std::atomic<bool> urgent_work{};
     /* The RSX runs as soon as the guest moves its FIFO's put pointer. */
     std::condition_variable rsx_kick;
     uint64_t next_wait_order{};
     std::unique_ptr<VshSpu> spu;
     std::unique_ptr<VshAudio> audio;
+    std::map<uint32_t, GuestTimer> timers;
+    std::vector<std::array<uint64_t, 3>> usb_events;
+    std::condition_variable timers_changed;
+    uint32_t next_timer_id{0x11000000};
 };
 
 uint64_t rsx_put; /* where the FIFO's put pointer is, or 0 */
@@ -128,27 +146,37 @@ void update_woken(Dispatch *state)
     state->execution.set_best(best);
 }
 
+/* System threads are more urgent than this, and preempt every other thread at once. */
+constexpr int32_t ordinary_priority = 1000;
+
+/* After a thread of this priority started, stopped, blocked or was woken. The threads that mix and feed the sound are
+ * system threads, down to the 650 of the one that plays the start-up chime. */
+void update_urgent_work(Dispatch *state, int32_t priority)
+{
+    if (priority >= ordinary_priority)
+        return;
+    bool busy = false;
+    for_each_runner(state, [&](const PpuRunner &runner) {
+        busy |= runner.priority < ordinary_priority && runner.entered && !runner.exited
+            && (!runner.blocked || runner.woken || (runner.priority < 0 && runner.waiting == WaitKind::spu_group));
+    });
+    if (state->urgent_work.exchange(busy) && !busy && state->audio)
+        state->audio->settled();
+}
+
 void Changes::notify_all()
 {
-    /* Of the threads that wait for the same free mutex, the most urgent gets it. */
-    const auto first_in_line = [&](const PpuRunner &runner) {
-        bool first = true;
-        for_each_runner(state, [&](const PpuRunner &other) {
-            if (other.blocked && other.waiting == WaitKind::mutex && other.mutex == runner.mutex)
-                first &= std::pair{other.priority, other.wait_order} >= std::pair{runner.priority, runner.wait_order};
-        });
-        return first;
-    };
     bool any = false;
     for_each_runner(state, [&](PpuRunner &runner) {
         if (!runner.blocked || runner.woken)
             return;
         const bool ready = state->shutting_down || (runner.watched ? *runner.watched
-            : runner.waiting == WaitKind::mutex ? !runner.mutex->owner && first_in_line(runner)
             : runner.waiting == WaitKind::none || runner.waiting == WaitKind::rwlock || runner.waiting == WaitKind::spu_group);
         if (ready) {
             runner.woken = any = true;
             runner.wake.notify_one();
+            if (runner.priority < ordinary_priority)
+                state->urgent_work = true;
         }
     });
     if (any)
@@ -321,14 +349,14 @@ static Clock::time_point deadline_after(uint64_t microseconds)
 static bool can_progress(const PpuRunner &thread)
 {
     return thread.id && !thread.exited
-        && (thread.waiting == WaitKind::none || thread.deadline != Clock::time_point::max()
-            || (thread.waiting == WaitKind::mutex && !thread.mutex->owner));
+        && (thread.waiting == WaitKind::none || thread.deadline != Clock::time_point::max());
 }
 
 /* Waits until Changes::notify_all() wakes this thread. Returns true at its deadline instead. */
 static bool block()
 {
     current->blocked = true;
+    update_urgent_work(active, current->priority);
     bool timed_out = false;
     while (!current->woken && !timed_out) {
         if (current->deadline == Clock::time_point::max())
@@ -340,7 +368,10 @@ static bool block()
     if (std::exchange(current->woken, false)) {
         timed_out = false;
         update_woken(active);
+        execution->arrived();
     }
+    current->running_since = Clock::now();
+    update_urgent_work(active, current->priority);
     return timed_out;
 }
 
@@ -354,14 +385,30 @@ static bool wait_for_change()
     return timed_out;
 }
 
-/* A point where the guest thread can be preempted. */
+/* A point where the guest thread can be preempted. The PPU of a PS3 runs two threads at a time, so an ordinary
+ * thread like the main one, at 1001, does not stop the next one behind it, which may be decoding sound. Here the
+ * two take turns. */
 static inline void safe_point(ppu_context *ctx)
 {
-    if (execution->wanted(current->priority)) [[unlikely]] {
-        ctx->reserve_valid = 0;
-        execution->give_way(current->priority);
-        stop_if_shutting_down();
-    }
+    const bool system = execution->wanted(std::min(current->priority, ordinary_priority));
+    if (!system && !(current->priority >= ordinary_priority && execution->shared())) [[likely]]
+        return;
+    if (!system && Clock::now() - current->running_since < std::chrono::milliseconds(1))
+        return;
+    ctx->reserve_valid = 0;
+    /* It keeps its place among those that wait. */
+    current->woken = true;
+    update_woken(active);
+    if (system)
+        execution->give_way(std::min(current->priority, ordinary_priority));
+    else
+        execution->take_turns();
+    current->woken = false;
+    update_woken(active);
+    execution->arrived();
+    if (!system)
+        current->running_since = Clock::now();
+    stop_if_shutting_down();
 }
 
 static void wait_until_set(const bool &flag)
@@ -372,28 +419,6 @@ static void wait_until_set(const bool &flag)
         current->watched = nullptr;
     }
     stop_if_shutting_down();
-}
-
-static uint32_t lock_mutex(lv2_mutex *mutex, Clock::time_point deadline, bool blocking)
-{
-    auto result = lv2_boot_change_mutex(mutex, current->id, true);
-    if (result != cell_ebusy || !blocking)
-        return result;
-    current->waiting = WaitKind::mutex;
-    current->mutex = mutex;
-    current->wait_order = active->next_wait_order++;
-    current->deadline = deadline;
-    while (result == cell_ebusy) {
-        if (wait_for_change() && mutex->owner) {
-            result = cell_etimedout;
-            break;
-        }
-        result = lv2_boot_change_mutex(mutex, current->id, true);
-    }
-    current->waiting = WaitKind::none;
-    current->mutex = nullptr;
-    current->deadline = Clock::time_point::max();
-    return result;
 }
 
 static bool wait_on_object(WaitKind kind, uint32_t id, uint64_t timeout)
@@ -414,28 +439,6 @@ static bool wait_on_object(WaitKind kind, uint32_t id, uint64_t timeout)
     return signaled;
 }
 
-static uint32_t wait_condition(uint32_t id, uint64_t timeout)
-{
-    const auto *condition = lv2_boot_get_condition(active->lv2, id);
-    if (!condition)
-        return cell_esrch;
-    auto *mutex = lv2_boot_get_mutex(active->lv2, condition->mutex_id);
-    if (mutex->owner != current->id)
-        return cell_eperm;
-
-    const auto depth = mutex->locks;
-    mutex->owner = 0;
-    mutex->locks = 0;
-    if (lv2_boot_logs(107))
-        std::printf("LV2 107 PPU 0x%08" PRIx32 " waiting on condition 0x%08" PRIx32 "\n", current->id, id);
-    const bool signaled = wait_on_object(WaitKind::condition, id, timeout);
-    const auto acquire = lock_mutex(mutex, Clock::time_point::max(), true);
-    if (acquire)
-        return acquire;
-    mutex->locks = depth;
-    return signaled ? 0 : cell_etimedout;
-}
-
 static auto waiters_for(WaitKind kind, uint32_t id, bool fifo,
                         std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> &waiters)
 {
@@ -454,20 +457,94 @@ static auto waiters_for(WaitKind kind, uint32_t id, bool fifo,
     return end;
 }
 
+/* Mutexes and conditions. As on LV2, a mutex goes straight from the thread that unlocks it to the next one that
+ * waits, and a signalled thread waits for the mutex at once. VSH's thread pool depends on that: it signals its
+ * workers only for the first job in the queue, so a worker has to get in before the next job does. */
+static void hand_over(lv2_mutex *mutex)
+{
+    if (mutex->owner)
+        return;
+    std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> waiters;
+    if (waiters_for(WaitKind::mutex, mutex->id, mutex->protocol == 1, waiters) == waiters.begin())
+        return;
+    mutex->owner = waiters[0]->id;
+    mutex->locks = waiters[0]->lock_depth;
+    waiters[0]->waiting = WaitKind::none;
+    active->changed.notify_all();
+}
+
+static uint32_t lock_mutex(uint32_t id, uint64_t timeout, bool blocking, uint32_t depth = 1)
+{
+    auto *mutex = lv2_boot_get_mutex(active->lv2, id);
+    const auto result = lv2_boot_change_mutex(mutex, current->id, true);
+    if (!result && depth > 1)
+        mutex->locks = depth;
+    if (result != cell_ebusy || !blocking)
+        return result;
+    current->lock_depth = depth;
+    return wait_on_object(WaitKind::mutex, id, timeout) ? 0 : cell_etimedout;
+}
+
+static uint32_t unlock_mutex(uint32_t id)
+{
+    auto *mutex = lv2_boot_get_mutex(active->lv2, id);
+    const auto result = lv2_boot_change_mutex(mutex, current->id, false);
+    if (!result)
+        hand_over(mutex);
+    return result;
+}
+
+static uint32_t wait_condition(uint32_t id, uint64_t timeout)
+{
+    const auto *condition = lv2_boot_get_condition(active->lv2, id);
+    if (!condition)
+        return cell_esrch;
+    const uint32_t mutex_id = condition->mutex_id;
+    auto *mutex = lv2_boot_get_mutex(active->lv2, mutex_id);
+    if (mutex->owner != current->id)
+        return cell_eperm;
+    if (lv2_boot_logs(107))
+        std::printf("LV2 107 PPU 0x%08" PRIx32 " waiting on condition 0x%08" PRIx32 "\n", current->id, id);
+
+    current->lock_depth = mutex->locks;
+    current->waiting = WaitKind::condition;
+    current->wait_id = id;
+    current->wait_order = active->next_wait_order++;
+    current->deadline = deadline_after(timeout);
+    mutex->owner = 0;
+    mutex->locks = 0;
+    hand_over(mutex);
+    while (current->waiting != WaitKind::none) {
+        /* The timeout ends with the signal, which hands this thread on to the mutex. */
+        if (current->waiting == WaitKind::mutex)
+            current->deadline = Clock::time_point::max();
+        if (wait_for_change() && current->waiting == WaitKind::condition) {
+            current->waiting = WaitKind::none;
+            current->deadline = Clock::time_point::max();
+            const auto acquire = lock_mutex(mutex_id, 0, true, current->lock_depth);
+            return acquire ? acquire : cell_etimedout;
+        }
+    }
+    current->deadline = Clock::time_point::max();
+    return 0;
+}
+
 static uint32_t signal_condition(uint32_t id, bool all)
 {
     const auto *condition = lv2_boot_get_condition(active->lv2, id);
     if (!condition)
         return cell_esrch;
-    const bool fifo = lv2_boot_get_mutex(active->lv2, condition->mutex_id)->protocol == 1;
+    auto *mutex = lv2_boot_get_mutex(active->lv2, condition->mutex_id);
     std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> waiters;
-    const auto end = waiters_for(WaitKind::condition, id, fifo, waiters);
+    const auto end = waiters_for(WaitKind::condition, id, mutex->protocol == 1, waiters);
     for (auto it = waiters.begin(); it != end; ++it) {
-        (*it)->waiting = WaitKind::none;
+        (*it)->waiting = WaitKind::mutex;
+        (*it)->wait_id = mutex->id;
+        (*it)->wait_order = active->next_wait_order++;
         if (!all)
             break;
     }
-    active->changed.notify_all();
+    hand_over(mutex);
     return 0;
 }
 
@@ -673,6 +750,13 @@ static uint32_t deliver_event(uint32_t queue_id, const EventMessage &msg)
     return 0;
 }
 
+static char *const *command_line;
+
+void vsh_aot_command_line(char *const *arguments)
+{
+    command_line = arguments;
+}
+
 static uint32_t send_event_port(uint32_t port_id, uint64_t d1, uint64_t d2, uint64_t d3)
 {
     const lv2_event_port *port = nullptr;
@@ -686,6 +770,106 @@ static uint32_t send_event_port(uint32_t port_id, uint64_t d1, uint64_t d2, uint
     if (!port->queue_id)
         return cell_einval;
     return deliver_event(port->queue_id, {port->name, d1, d2, d3});
+}
+
+static uint64_t system_time()
+{
+    return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
+}
+
+/* sys_timer_create to sys_timer_disconnect_event_queue, 70 to 76. */
+static uint32_t timer_call(uint64_t number, const uint64_t *args)
+{
+    if (lv2_boot_logs(number))
+        std::printf("LV2 %" PRIu64 " sys_timer (0x%" PRIx64 ", 0x%" PRIx64 ", 0x%" PRIx64 ")\n", number, args[0], args[1], args[2]);
+    if (number == 70) {
+        if (!guest_span(active->memory, args[0], 4, true))
+            return cell_efault;
+        const uint32_t id = active->next_timer_id;
+        active->next_timer_id += 0x100;
+        active->timers[id] = {};
+        guest_write(active->memory, args[0], 4, id);
+        return 0;
+    }
+    const auto at = active->timers.find(static_cast<uint32_t>(args[0]));
+    if (at == active->timers.end())
+        return cell_esrch;
+    GuestTimer &timer = at->second;
+    switch (number) {
+    case 71:
+        if (timer.queue)
+            return cell_eisconn;
+        active->timers.erase(at);
+        return 0;
+    case 72: { /* next expiration, period, state, padding */
+        if (!guest_span(active->memory, args[1], 24, true))
+            return cell_efault;
+        guest_write(active->memory, args[1], 8, timer.running ? timer.expires : 0);
+        guest_write(active->memory, args[1] + 8, 8, timer.period);
+        guest_write(active->memory, args[1] + 16, 4, timer.running);
+        guest_write(active->memory, args[1] + 20, 4, 0);
+        return 0;
+    }
+    case 73: { /* base time and period; without a period it fires once, at the base time */
+        const uint64_t now = system_time(), base = args[1], period = args[2];
+        if (period && period < 100)
+            return cell_einval;
+        if (!timer.queue)
+            return cell_enotconn;
+        if (timer.running)
+            return cell_ebusy;
+        if (!period && now >= base)
+            return cell_etimedout;
+        timer.period = period;
+        timer.expires = !period ? base : !base ? now + period : now < base + period ? base + period
+            : base + ((now - base) / period + 1) * period;
+        timer.running = true;
+        active->timers_changed.notify_one();
+        return 0;
+    }
+    case 74:
+        timer.running = false;
+        return 0;
+    case 75:
+        if (!find_event_queue(static_cast<uint32_t>(args[1])))
+            return cell_esrch;
+        if (timer.queue)
+            return cell_eisconn;
+        timer.queue = static_cast<uint32_t>(args[1]);
+        timer.source = args[2] ? args[2] : UINT64_C(1) << 32 | static_cast<uint32_t>(args[0]);
+        timer.data1 = args[3];
+        timer.data2 = args[4];
+        return 0;
+    default:
+        timer.running = false;
+        return std::exchange(timer.queue, 0) ? 0 : cell_enotconn;
+    }
+}
+
+static void run_timers(Dispatch *state)
+{
+    active = state;
+    std::unique_lock lock(state->execution.mutex());
+    while (!state->shutting_down) {
+        uint64_t next = UINT64_MAX;
+        for (auto &[id, timer] : state->timers) {
+            if (!timer.running)
+                continue;
+            if (const uint64_t now = system_time(); now >= timer.expires) {
+                deliver_event(timer.queue, {timer.source, timer.data1, timer.data2, timer.expires});
+                if (timer.period)
+                    timer.expires = std::max(timer.expires + timer.period, now);
+                else
+                    timer.running = false;
+            }
+            if (timer.running)
+                next = std::min(next, timer.expires);
+        }
+        if (next == UINT64_MAX)
+            state->timers_changed.wait(lock);
+        else
+            state->timers_changed.wait_until(lock, Clock::time_point(std::chrono::microseconds(next)));
+    }
 }
 
 static bool match_event_flag(uint64_t value, uint64_t bitptn, uint32_t mode)
@@ -795,6 +979,7 @@ static void worker_entry(Dispatch *state, PpuRunner *worker, uint32_t address)
         run_lifted(&worker->cpu, address);
     worker->exited = true;
     worker->waiting = WaitKind::none;
+    update_urgent_work(state, worker->priority);
     g_trampoline_fn = nullptr;
     state->changed.notify_all();
 }
@@ -820,7 +1005,7 @@ static bool has_waiters(uint32_t id)
 {
     const auto waits = [id](const PpuRunner &thread) {
         return thread.waiting != WaitKind::none && thread.waiting != WaitKind::spu_group
-            && (thread.waiting == WaitKind::mutex ? thread.mutex->id == id : thread.wait_id == id);
+            && thread.wait_id == id;
     };
     return waits(active->main) || std::any_of(active->workers.begin(), active->workers.end(), waits);
 }
@@ -911,10 +1096,15 @@ extern "C" void lv2_syscall(ppu_context *ctx)
         break;
     }
     case 379: /* sys_sm_shutdown: VSH has put its files in order by now */
-        std::printf("LV2 379 %s, operation 0x%" PRIx64 "\n", object & 0x200 ? "restarting: start the program again" : "power off",
-                    ctx->gpr[3]);
+        std::printf("LV2 379 %s, operation 0x%" PRIx64 "\n", object & 0x200 ? "restarting" : "power off", ctx->gpr[3]);
         std::fflush(nullptr);
+        if (object & 0x200)
+            host_restart(command_line);
         std::_Exit(0);
+    case 945: /* sys_dbg_finalize_ppu_exception_handler: this event ends the handler's thread */
+        ctx->gpr[3] = deliver_event(object, {UINT64_C(0x8000111100000001), UINT64_MAX, 0, 0});
+        std::printf("LV2 945 sys_dbg_finalize_ppu_exception_handler\n");
+        break;
     case 52:
         for (auto &worker : active->workers)
             if (worker.id && worker.exited && !joinable(worker.id))
@@ -951,12 +1141,10 @@ extern "C" void lv2_syscall(ppu_context *ctx)
         break;
     case 102:
     case 103:
-        ctx->gpr[3] = lock_mutex(lv2_boot_get_mutex(active->lv2, object),
-                                 deadline_after(ctx->gpr[4]), number == 102);
+        ctx->gpr[3] = lock_mutex(object, ctx->gpr[4], number == 102);
         break;
     case 104:
-        ctx->gpr[3] = lv2_boot_change_mutex(lv2_boot_get_mutex(active->lv2, object), current->id, false);
-        active->changed.notify_all();
+        ctx->gpr[3] = unlock_mutex(object);
         break;
     case 107:
         ctx->gpr[3] = wait_condition(object, ctx->gpr[4]);
@@ -975,6 +1163,15 @@ extern "C" void lv2_syscall(ppu_context *ctx)
     case 116:
         ctx->gpr[3] = signal_light_condition(object, static_cast<uint32_t>(ctx->gpr[4]), UINT32_MAX,
                                              static_cast<uint32_t>(ctx->gpr[5]), true);
+        break;
+    case 70:
+    case 71:
+    case 72:
+    case 73:
+    case 74:
+    case 75:
+    case 76:
+        ctx->gpr[3] = timer_call(number, &ctx->gpr[3]);
         break;
     case 122:
     case 125: { /* sys_rwlock_rlock and sys_rwlock_wlock */
@@ -1080,8 +1277,7 @@ extern "C" void lv2_syscall(ppu_context *ctx)
     case 142: {
         const uint64_t us = (number == 142) ? (ctx->gpr[3] * 1000000ULL) : ctx->gpr[3];
         if (us > 0)
-            wait_on_object(WaitKind::event_queue, UINT32_C(0x14100000),
-                           std::min<uint64_t>(us, UINT64_C(10000)));
+            wait_on_object(WaitKind::event_queue, UINT32_C(0x14100000), us);
         ctx->gpr[3] = 0;
         break;
     }
@@ -1163,13 +1359,37 @@ extern "C" void lv2_syscall(ppu_context *ctx)
     case 378:
         ctx->gpr[3] = UINT32_C(0x80010001); /* CELL_EAGAIN: no ext event pending */
         break;
-    case 540:
+    case 540: { /* sys_usbd_receive_event */
         if (lv2_boot_logs(540))
             std::printf("LV2 540 PPU 0x%08" PRIx32 " waiting for USB events (handle 0x%08" PRIx32 ")\n",
-                    current->id, object);
-        wait_on_object(WaitKind::event_queue, UINT32_C(0x54000000), 0);
+                        current->id, object);
+        const uint64_t out[] = {ctx->gpr[4], ctx->gpr[5], ctx->gpr[6]};
+        while (active->usb_events.empty())
+            wait_on_object(WaitKind::event_queue, UINT32_C(0x54000000), 0);
+        const auto event = active->usb_events.front();
+        active->usb_events.erase(active->usb_events.begin());
+        for (int i = 0; i < 3; ++i)
+            if (guest_span(active->memory, out[i], 8, true))
+                guest_write(active->memory, out[i], 8, event[i]);
         ctx->gpr[3] = 0;
         break;
+    }
+    case 531:   /* sys_usbd_finalize tells the receiver to end */
+    case 549: { /* sys_usbd_event_port_send */
+        if (number == 531)
+            active->usb_events.push_back({4, 0, 0});
+        else
+            active->usb_events.push_back({ctx->gpr[4], ctx->gpr[5], ctx->gpr[6]});
+        std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> waiters;
+        if (waiters_for(WaitKind::event_queue, UINT32_C(0x54000000), true, waiters) != waiters.begin()) {
+            waiters[0]->waiting = WaitKind::none;
+            active->changed.notify_all();
+        }
+        if (lv2_boot_logs(number))
+            std::printf("LV2 %" PRIu64 " %s\n", number, number == 531 ? "sys_usbd_finalize" : "sys_usbd_event_port_send");
+        ctx->gpr[3] = 0;
+        break;
+    }
     case 484:
         ctx->gpr[3] = active->prx.register_module(active->memory, ctx->gpr[3], ctx->gpr[4]);
         if (ctx->gpr[3])
@@ -1405,7 +1625,8 @@ static void dispatch(Dispatch *state, uint32_t address)
         uint32_t call_ret = 0;
         uint32_t jts_ret = 0;
         bool in_call = false;
-        bool fifo_stalled = false; /* at a jump to itself */
+        bool fifo_stalled = false; /* at a jump to itself, or at a semaphore */
+        uint64_t waiting_since = 0; /* the vblank after which the semaphore was first found closed, plus one */
         struct PadScriptEntry {
             uint32_t start_flip;
             uint32_t end_flip;
@@ -1581,12 +1802,13 @@ static void dispatch(Dispatch *state, uint32_t address)
                     ++fifo_kicks;
                     uint32_t steps = 0;
                     uint32_t clears = 0, draws = 0, labels = 0;
-                    while (get != put && steps < 65536) {
+                    while (get != put && steps < 65536 && !fifo_stalled) {
                         const uint32_t ea = io_to_ea(get);
                         if (!ea || !guest_span_shared(state->memory, ea, 4, false)) {
                             get = put;
                             break;
                         }
+                        const uint32_t command_start = get;
                         const uint32_t cmd = load(ea);
                         get += 4;
                         ++steps;
@@ -1641,6 +1863,19 @@ static void dispatch(Dispatch *state, uint32_t address)
                                 store(dma + 0x48, arg);
                             } else if (method == 0x0064u || method == 0x1d6cu) { // SEMAPHORE_OFFSET
                                 sem_offset = arg;
+                            } else if (method == 0x0068u) { // SEMAPHORE_ACQUIRE
+                                if (sem_offset < 0x10000u && load(reports + sem_offset) != arg) {
+                                    /* Come back to this command until another processor has written the label. */
+                                    if (!waiting_since)
+                                        waiting_since = vblank + 1;
+                                    if (vblank + 1 - waiting_since == 120)
+                                        std::printf("[RSX] waits for label 0x%x to become 0x%x, it is 0x%x\n", sem_offset, arg,
+                                                    load(reports + sem_offset));
+                                    get = command_start;
+                                    fifo_stalled = true;
+                                    break;
+                                }
+                                waiting_since = 0;
                             } else if (method == 0x006cu || method == 0x1d74u) { // SEMAPHORE_RELEASE
                                 if (sem_offset < 0x10000u)
                                     store(reports + sem_offset, arg);
@@ -1660,6 +1895,8 @@ static void dispatch(Dispatch *state, uint32_t address)
                                 /* 0xe920 flips head 0 and 0xe924 head 1, which VSH uses. */
                                 flipped_heads |= method == 0xe924u ? 2 : 1;
                                 ++flip_count;
+                                /* A flip takes effect at once here. This label tells the next frame that it did. */
+                                store(reports + 0x10, 0);
                                 rsx->on_flip(state->memory, state->lv2, method == 0xe920u || method == 0xe924u ? arg : 0u);
                                 if (display.active() && rsx->wants_pixels)
                                     display.present(rsx->fb.data(), rsx->fb_w, rsx->fb_h);
@@ -1767,6 +2004,7 @@ static void dispatch(Dispatch *state, uint32_t address)
             }
         }
     });
+    std::thread timers(run_timers, state);
     std::unique_lock lock(state->execution.mutex());
     execution_lock = &lock;
     PpuRunner &main = state->main;
@@ -1782,7 +2020,9 @@ static void dispatch(Dispatch *state, uint32_t address)
     main.exited = true;
     state->shutting_down = true;
     state->changed.notify_all();
+    state->timers_changed.notify_all();
     lock.unlock();
+    timers.join();
     if (rsx_ticker.joinable())
         rsx_ticker.join();
     for (auto &worker : state->workers)
@@ -1818,7 +2058,7 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
     state.audio = std::make_unique<VshAudio>(image, state.execution, [&state](uint32_t queue, const VshAudio::Event &event) {
         active = &state;
         deliver_event(queue, {event.source, event.data1, event.data2, event.data3});
-    });
+    }, state.urgent_work);
     read_pages = image->read_pages;
     write_pages = image->write_pages;
     active = &state;

@@ -73,11 +73,11 @@ A translated program is one function with a block per branch target. SPU program
 
 ### Sound
 
-VSH mixes its own sound: `sys_audio` runs a mixer on the SPUs and puts blocks of 128 frames into a ring that the RSX plays. `src/vsh_audio.cpp` takes that ring's place (LV2 650 to 659), with the format that VSH sets through the AV manager. The host's sound device sets the pace, so the two clocks never drift apart. Only as much is queued as the device needs for its next period, plus a cushion that grows after a dropout and shrinks again. The guest's 48 kHz samples reach a 48 kHz device unchanged, and others through a 32-tap filter.
+VSH mixes its own sound: `sys_audio` runs a mixer on the SPUs and puts blocks of 128 frames into a ring that the RSX plays. `src/vsh_audio.cpp` takes that ring's place (LV2 650 to 659), with the format that VSH sets through the AV manager. The host's sound device sets the pace, so the two clocks never drift apart. Each block waits until VSH's sound threads are done with the one before, because on a PS3 they always finish in time. Only as much is queued as the device needs for its next period, plus a cushion that grows after a dropout and shrinks again. The guest's 48 kHz samples reach a 48 kHz device unchanged, and others through a 32-tap filter.
 
 `src/audio_output.cpp` plays through WASAPI on Windows. It is event-driven, uses the shortest period that the driver offers in shared mode, and follows the default device. `PS3_VSH_AUDIO=exclusive` takes the device for itself, which has the shortest delay but silences other programs. Elsewhere it plays through SDL. Runs without a window are silent unless `PS3_VSH_AUDIO=shared` is set, and `PS3_VSH_AUDIO=off` turns sound off.
 
-PPU threads share one execution lock, and `src/execution_lock.h` hands it to a more urgent thread at the next call, as LV2 would preempt. That keeps the sound going while the main thread builds a frame. The RSX thread draws without the lock.
+PPU threads share one execution lock, and `src/execution_lock.h` hands it to a more urgent thread at the next call, as LV2 would preempt. Ordinary threads (priority 1000 and up) take turns of 1 ms, in place of the PPU's two hardware threads. That keeps the sound going while the main thread builds a frame. The RSX thread draws without the lock.
 
 ### Graphics
 
@@ -101,7 +101,7 @@ On the captured XMB screens, the frames differ by at most 6 of 255 steps, with 0
 
 There is no network. Speed on a real GPU has not been measured yet. Without drawing, the XMB runs at 40 to 55 frames per second on two slow cores, with sound. With a CPU Vulkan driver in place of the GPU, the same machine reaches about 5 frames per second at 1080p.
 
-Restarting from inside VSH does not finish. VSH offers it after an improper shutdown, so close the window to quit: that counts as turning the console off. After a crash, delete `tmp/turnoff` from the guest hard disk folder.
+Closing the window counts as turning the console off. If the program is killed instead, VSH reports an improper shutdown at the next start and offers to restart. Restarting shuts VSH down, then starts the program again with the same command line.
 
 ### Interactive live window (SDL2) & runtime flags
 

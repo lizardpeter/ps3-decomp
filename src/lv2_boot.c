@@ -431,7 +431,7 @@ static uint32_t memory_container_create(struct lv2_boot *lv2, struct guest_image
 struct lv2_memory_container *lv2_boot_get_container(struct lv2_boot *lv2, uint32_t id)
 {
     const uint32_t index = id - memory_container_id_base;
-    return index < lv2->container_count ? &lv2->containers[index] : NULL;
+    return index < lv2->container_count && lv2->containers[index].size ? &lv2->containers[index] : NULL;
 }
 
 static uint32_t memory_allocate(struct lv2_boot *lv2, struct guest_image *memory,
@@ -1124,17 +1124,35 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         puts(" sys_mmapper_allocate_shared_memory_ext");
         return shared_memory_create(lv2, memory, args[1], args[5]);
 
-    case 345:
-        puts(" sys_mmapper_free_shared_memory");
-        for (size_t i = 0; i < lv2->shared_memory_count; ++i) {
-            if (!args[0] || lv2->shared_memories[i].id != (uint32_t)args[0])
-                continue;
-            if (lv2->shared_memories[i].mapped_addr)
-                return CELL_EBUSY;
-            lv2->shared_memories[i].id = 0;
-            return 0;
-        }
-        return CELL_ESRCH;
+    case 342:
+    case 345: {
+        puts(number == 342 ? " sys_memory_container_destroy" : " sys_memory_container_destroy_parent_with_childs");
+        if (number == 345 && args[1])
+            return CELL_EINVAL;
+        struct lv2_memory_container *container = lv2_boot_get_container(lv2, (uint32_t)args[0]);
+        if (!container)
+            return CELL_ESRCH;
+        if (container->allocated)
+            return CELL_EBUSY;
+        lv2->memory_committed -= container->size;
+        *container = (struct lv2_memory_container){0}; /* its place stays, as allocations point into the array */
+        return 0;
+    }
+    case 352:
+        puts(" sys_memory_get_user_memory_size");
+        if (!guest_span(memory, args[0], 8, true))
+            return CELL_EFAULT;
+        guest_write(memory, args[0], 4, memory_pool_size);
+        guest_write(memory, args[0] + 4, 4, memory_pool_size - lv2->memory_committed);
+        return 0;
+    case 353:
+        /* VSH asks for this when it shuts down, and ignores the answer. */
+        puts(" sys_memory_get_user_memory_stat");
+        if (!guest_span(memory, args[0], 28, true))
+            return CELL_EFAULT;
+        for (uint32_t offset = 0; offset < 28; offset += 4)
+            guest_write(memory, args[0] + offset, 4, 0);
+        return 0;
     case 348:
         puts(" sys_memory_allocate");
         return memory_allocate(lv2, memory, args[0], args[1], args[2], NULL);
