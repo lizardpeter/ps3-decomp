@@ -65,9 +65,13 @@ A new guest flash then shows Sony's Initial Setup at 1920x1080, followed by the 
 
 `tools/xregistry.py FILE` lists every setting, and `--set KEY=VALUE` changes an integer. It maintains the checksums that VSH verifies.
 
+### SPUs
+
+SPU threads run Sony's own SPU programs: the SPURS kernel, the wave, the boot animation, JPEG decoding, and UI surfaces. `src/spu_core.cpp` interprets the instruction set, and `src/vsh_spu.cpp` provides DMA, atomics, events, and the LV2 thread group calls. Each SPU thread has its own host thread. PPU code runs under one execution lock, and SPU conditional stores take the same lock.
+
 ### Known limits
 
-SPUs are not emulated. The XMB wave is computed by an SPU job, so the background is drawn without it, and there is no sound. Rendering is on the CPU, so 1080p runs at about 2 frames per second on two CPU cores.
+There is no sound: the audio SPU group is created but nothing consumes its output. Rendering is on the CPU, so 1080p runs at about 1 frame per second on two CPU cores.
 
 ### Interactive live window (SDL2) & runtime flags
 
@@ -93,8 +97,9 @@ Useful headless / debugging environment variables:
 - `PS3_VSH_DUMP_FROM_FRAME=<N>` — dump PPM screenshots (`work/rsx_frame_<N>.ppm`) starting at frame `<N>` (every 10 frames).
 - `PS3_VSH_INPUT="160:up,180:cross"` — scripted DualShock 3 button presses at specific frame numbers.
 - `PS3_VSH_RSX_TRACE=<N>` — describe every draw of frame `<N>`.
+- `PS3_VSH_SPU_TRACE=1` — log SPU thread exits and interrupt mailbox calls.
 
-`tests/rsx_test.cpp` checks the software renderer on hand-assembled programs. Its first comment has the build command.
+`tests/rsx_test.cpp` checks the software renderer on hand-assembled programs. `tests/spu_test.cpp` checks the SPUs, including atomics between two threads. The first comment of each has the build command.
 
 ## Prepare the original XMB modules
 

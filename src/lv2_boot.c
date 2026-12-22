@@ -827,115 +827,6 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 147:
         puts(" sys_time_get_timebase_frequency");
         return PS3_TIMEBASE_FREQUENCY;
-    case 156:
-        puts(" sys_spu_image_open");
-        return 0;
-    case 157:
-        puts(" sys_spu_image_close");
-        return 0;
-    case 169:
-        puts(" sys_spu_initialize");
-        return 0;
-    case 170: {
-        puts(" sys_spu_thread_group_create");
-        if (!guest_span(memory, args[0], 4, true))
-            return CELL_EFAULT;
-        const uint32_t id = UINT32_C(0x04000000) + lv2->spu_group_count++;
-        guest_write(memory, args[0], 4, id);
-        printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (num %" PRIu64 ")\n",
-               args[0], id, args[1]);
-        return 0;
-    }
-    case 171:
-        puts(" sys_spu_thread_group_destroy");
-        return 0;
-    case 172: {
-        puts(" sys_spu_thread_initialize");
-        if (!guest_span(memory, args[0], 4, true))
-            return CELL_EFAULT;
-        const uint32_t id = UINT32_C(0x05000000) + lv2->spu_thread_count++;
-        guest_write(memory, args[0], 4, id);
-        printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (group 0x%08" PRIx64 ")\n",
-               args[0], id, args[1]);
-        return 0;
-    }
-    case 173:
-        if (pc == UINT64_C(0x0043d084)) {
-            puts(" sys_spu_thread_group_start (ScePaf -> PPU fallback)");
-            return CELL_EAGAIN;
-        }
-        puts(" sys_spu_thread_group_start");
-        return 0;
-    case 174:
-        puts(" sys_spu_thread_group_suspend");
-        return 0;
-    case 175:
-        puts(" sys_spu_thread_group_resume");
-        return 0;
-    case 176:
-        puts(" sys_spu_thread_group_yield");
-        return 0;
-    case 177:
-        puts(" sys_spu_thread_group_terminate");
-        return 0;
-    case 179:
-        puts(" sys_spu_thread_group_set_priority");
-        return 0;
-    case 180:
-        puts(" sys_spu_thread_group_get_priority");
-        if (args[1] && guest_span(memory, args[1], 4, true))
-            guest_write(memory, args[1], 4, 100);
-        return 0;
-    case 181:
-        puts(" sys_spu_thread_write_snr");
-        return 0;
-    case 182:
-        puts(" sys_spu_thread_group_connect_event");
-        return 0;
-    case 183:
-        puts(" sys_spu_thread_group_disconnect_event");
-        return 0;
-    case 184:
-        puts(" sys_spu_thread_write_ls");
-        return 0;
-    case 185:
-        puts(" sys_spu_thread_read_ls");
-        return 0;
-    case 186:
-        puts(" sys_spu_thread_set_spu_cfg");
-        return 0;
-    case 187:
-        puts(" sys_spu_thread_get_spu_cfg");
-        if (!guest_span(memory, args[1], 8, true))
-            return CELL_EFAULT;
-        guest_write(memory, args[1], 8, 0);
-        return 0;
-    case 188:
-    case 189:
-    case 190:
-        puts(" sys_spu_thread_write_spu_mb");
-        return 0;
-    case 191:
-        puts(" sys_spu_thread_connect_event");
-        return 0;
-    case 192:
-        puts(" sys_spu_thread_disconnect_event");
-        return 0;
-    case 193:
-        puts(" sys_spu_thread_bind_queue");
-        return 0;
-    case 194:
-        puts(" sys_spu_thread_unbind_queue");
-        return 0;
-    case 248:
-        puts(" sys_spu_thread_group_set_cooperative_vic");
-        return 0;
-    case 251:
-        puts(" sys_spu_thread_group_connect_event_all_threads");
-        return 0;
-    case 252:
-        puts(" sys_spu_thread_group_disconnect_event_all_threads");
-        return 0;
     case 300: {
         puts(" sys_vm_memory_map");
         if (!guest_span(memory, args[5], 4, true))
@@ -1189,6 +1080,14 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         puts(" sys_sm_get_temperature");
         if (args[1] && guest_span(memory, args[1], 4, true))
             guest_write(memory, args[1], 4, 45);
+        return 0;
+    case 393:
+        /* A status byte and eight bytes of flags. sysconf hides the settings of hardware whose flag is clear. */
+        puts(" sys_sm_get_hw_config");
+        if (!guest_span(memory, args[0], 1, true) || !guest_span(memory, args[1], 8, true))
+            return CELL_EFAULT;
+        guest_write(memory, args[0], 1, 0);
+        guest_write(memory, args[1], 8, 0);
         return 0;
     case 398: {
         puts(" sys_console_write");

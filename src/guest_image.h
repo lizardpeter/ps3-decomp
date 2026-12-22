@@ -18,6 +18,7 @@ struct guest_image {
     struct guest_region regions[GUEST_REGION_COUNT];
     size_t count;
     uint16_t *page_table;
+    uint32_t generation; /* odd while the regions change */
     uint32_t tls_address, tls_file_size, tls_memory_size, malloc_page_size;
     bool faulted;
     uint64_t fault_address;
@@ -32,6 +33,8 @@ bool guest_load_vsh(struct guest_image *image, const char *path);
 bool guest_map(struct guest_image *image, uint32_t address, uint32_t size, bool writable);
 bool guest_unmap(struct guest_image *image, uint32_t address);
 void guest_release(struct guest_image *image);
+/* guest_span for threads that don't hold the execution lock. */
+uint8_t *guest_span_shared(struct guest_image *image, uint64_t address, size_t size, bool write);
 uint8_t *guest_span(struct guest_image *image, uint64_t address, size_t size, bool write);
 uint64_t guest_read(struct guest_image *image, uint64_t address, size_t size);
 void guest_write(struct guest_image *image, uint64_t address, size_t size, uint64_t value);

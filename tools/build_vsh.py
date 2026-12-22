@@ -111,7 +111,7 @@ def main():
     subprocess.run([
         *cxx_common, "-O3", *cpu, "-Wno-psabi",
         *(str(ROOT / "src" / f"{name}.cpp") for name in (
-            "vsh_aot", "vsh_prx", "vsh_fs", "vsh_av", "vsh_rsx", "rsx_shader", "rsx_texture", "vsh_display")),
+            "vsh_aot", "vsh_prx", "vsh_fs", "vsh_av", "vsh_rsx", "rsx_shader", "rsx_texture", "vsh_display", "spu_core", "vsh_spu")),
         *shard_objs, str(prx_obj), *objects,
         *sdl_flags,
         "-o", str(executable),

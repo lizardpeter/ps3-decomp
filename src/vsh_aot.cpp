@@ -3,6 +3,7 @@
 #include "vsh_fs.h"
 #include "vsh_av.h"
 #include "vsh_rsx.h"
+#include "vsh_spu.h"
 #include "vsh_display.h"
 #include "ppu_recomp.h"
 
@@ -29,7 +30,7 @@ constexpr uint32_t cell_eperm = 0x80010009;
 constexpr uint32_t cell_ebusy = 0x8001000a;
 constexpr uint32_t cell_etimedout = 0x8001000b;
 
-enum class WaitKind { none, mutex, condition, semaphore, event_queue, event_flag };
+enum class WaitKind { none, mutex, condition, semaphore, event_queue, event_flag, spu_group };
 
 struct EventMessage {
     uint64_t source;
@@ -70,12 +71,12 @@ struct Dispatch {
     VshPrxRegistry prx{};
     VshFs fs{};
     std::map<uint32_t, std::vector<EventMessage>> event_queues;
-    std::map<uint32_t, bool> spu_event_queues;
     std::vector<uint8_t> uart_rx_queue;
     VshAvManager av{};
     std::mutex execution;
     std::condition_variable changed;
     uint64_t next_wait_order{};
+    std::unique_ptr<VshSpu> spu;
 };
 
 thread_local Dispatch *active;
@@ -220,7 +221,7 @@ static bool can_progress(const PpuRunner &thread)
 
 static bool wait_for_change()
 {
-    if (!can_progress(active->main)
+    if (!can_progress(active->main) && !active->spu->running()
         && std::none_of(active->workers.begin(), active->workers.end(), can_progress))
         vsh_aot_stop(&current->cpu, current->cpu.cia, "all PPU threads are blocked");
     bool timed_out = false;
@@ -386,14 +387,6 @@ static uint32_t receive_event_queue(ppu_context *ctx, uint32_t id, uint64_t time
         ctx->gpr[7] = msg.data3;
         return 0;
     }
-    if (current->id == LV2_BOOT_MAIN_PPU_ID &&
-        (std::strcmp(queue->name, "_spuEvF") == 0 || active->spu_event_queues.count(id) != 0)) {
-        ctx->gpr[4] = 0;
-        ctx->gpr[5] = 0;
-        ctx->gpr[6] = 0;
-        ctx->gpr[7] = 0;
-        return 0;
-    }
     if (std::strcmp(queue->name, "_rsxint") != 0 && id != UINT32_C(0x8d001700)) {
         static uint32_t last_main_qid = 0;
         if (current->id == LV2_BOOT_MAIN_PPU_ID && id != last_main_qid) {
@@ -416,22 +409,11 @@ static uint32_t receive_event_queue(ppu_context *ctx, uint32_t id, uint64_t time
     return 0;
 }
 
-static uint32_t send_event_port(uint32_t port_id, uint64_t d1, uint64_t d2, uint64_t d3)
+static uint32_t deliver_event(uint32_t queue_id, const EventMessage &msg)
 {
-    const lv2_event_port *port = nullptr;
-    for (size_t i = 0; i < active->lv2->event_port_count; ++i)
-        if (active->lv2->event_ports[i].id == port_id) {
-            port = &active->lv2->event_ports[i];
-            break;
-        }
-    if (!port)
-        return cell_esrch;
-    if (!port->queue_id)
-        return cell_einval;
-    const auto *queue = find_event_queue(port->queue_id);
+    const auto *queue = find_event_queue(queue_id);
     if (!queue)
         return cell_esrch;
-    const EventMessage msg{port->name, d1, d2, d3};
     std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> waiters;
     const auto end = waiters_for(WaitKind::event_queue, queue->id, queue->protocol == 1, waiters);
     if (end != waiters.begin()) {
@@ -445,6 +427,21 @@ static uint32_t send_event_port(uint32_t port_id, uint64_t d1, uint64_t d2, uint
         return cell_ebusy;
     pending.push_back(msg);
     return 0;
+}
+
+static uint32_t send_event_port(uint32_t port_id, uint64_t d1, uint64_t d2, uint64_t d3)
+{
+    const lv2_event_port *port = nullptr;
+    for (size_t i = 0; i < active->lv2->event_port_count; ++i)
+        if (active->lv2->event_ports[i].id == port_id) {
+            port = &active->lv2->event_ports[i];
+            break;
+        }
+    if (!port)
+        return cell_esrch;
+    if (!port->queue_id)
+        return cell_einval;
+    return deliver_event(port->queue_id, {port->name, d1, d2, d3});
 }
 
 static bool match_event_flag(uint64_t value, uint64_t bitptn, uint32_t mode)
@@ -511,6 +508,28 @@ static uint32_t set_event_flag(uint32_t id, uint64_t bitptn)
     active->changed.notify_all();
     return 0;
 }
+
+struct SpuCallbacks final : SpuHost {
+    explicit SpuCallbacks(Dispatch *dispatch) : state(dispatch) {}
+    void enter_thread() override { active = state; }
+    uint32_t send_event(uint32_t queue, const Event &event) override
+    {
+        return deliver_event(queue, {event.source, event.data1, event.data2, event.data3});
+    }
+    bool take_event(uint32_t queue, Event &event) override
+    {
+        auto &pending = state->event_queues[queue];
+        if (pending.empty())
+            return false;
+        event = {pending.front().source, pending.front().data1, pending.front().data2, pending.front().data3};
+        pending.erase(pending.begin());
+        return true;
+    }
+    uint32_t set_event_flag(uint32_t flag, uint64_t bits) override { return ::set_event_flag(flag, bits); }
+    std::condition_variable &changed() override { return state->changed; }
+
+    Dispatch *state;
+};
 
 static void worker_entry(Dispatch *state, PpuRunner *worker, uint32_t address)
 {
@@ -776,11 +795,6 @@ extern "C" void lv2_syscall(ppu_context *ctx)
     case 138:
         ctx->gpr[3] = send_event_port(object, ctx->gpr[4], ctx->gpr[5], ctx->gpr[6]);
         break;
-    case 185:
-    case 251:
-        active->spu_event_queues[static_cast<uint32_t>(ctx->gpr[4])] = true;
-        ctx->gpr[3] = 0;
-        break;
     case 141:
     case 142: {
         const uint64_t us = (number == 142) ? (ctx->gpr[3] * 1000000ULL) : ctx->gpr[3];
@@ -790,15 +804,23 @@ extern "C" void lv2_syscall(ppu_context *ctx)
         ctx->gpr[3] = 0;
         break;
     }
-    case 178: /* sys_spu_thread_group_join */
-        std::printf("LV2 178 PPU 0x%08" PRIx32 " joining SPU group 0x%08" PRIx32 "\n", current->id, object);
-        wait_on_object(WaitKind::event_queue, object, 0);
-        if (ctx->gpr[4] && guest_span(active->memory, ctx->gpr[4], 4, true))
-            guest_write(active->memory, ctx->gpr[4], 4, 1);
-        if (ctx->gpr[5] && guest_span(active->memory, ctx->gpr[5], 4, true))
-            guest_write(active->memory, ctx->gpr[5], 4, 0);
-        ctx->gpr[3] = 0;
+    case 178: { /* sys_spu_thread_group_join */
+        VshSpu::Join result{};
+        uint32_t error = active->spu->try_join(object, result);
+        if (error == cell_ebusy) {
+            std::printf("LV2 178 PPU 0x%08" PRIx32 " joining SPU group 0x%08" PRIx32 "\n", current->id, object);
+            current->waiting = WaitKind::spu_group;
+            while ((error = active->spu->try_join(object, result)) == cell_ebusy)
+                wait_for_change();
+            current->waiting = WaitKind::none;
+        }
+        if (!error && ctx->gpr[4] && guest_span(active->memory, ctx->gpr[4], 4, true))
+            guest_write(active->memory, ctx->gpr[4], 4, result.cause);
+        if (!error && ctx->gpr[5] && guest_span(active->memory, ctx->gpr[5], 4, true))
+            guest_write(active->memory, ctx->gpr[5], 4, result.status);
+        ctx->gpr[3] = error;
         break;
+    }
     case 700:
     case 707:
     case 708:
@@ -971,6 +993,10 @@ extern "C" void lv2_syscall(ppu_context *ctx)
         ctx->gpr[3] = active->fs.disk_free(active->memory, ctx->gpr[3], ctx->gpr[4], ctx->gpr[5]);
         break;
     default:
+        if (VshSpu::handles(number)) {
+            ctx->gpr[3] = active->spu->call(ctx->cia, number, &ctx->gpr[3]);
+            break;
+        }
         ctx->gpr[3] = lv2_boot_call(active->lv2, active->memory, ctx->cia,
                                    ctx->gpr[11], &ctx->gpr[3]);
         break;
@@ -1411,6 +1437,8 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
         std::fputs("PS3_VSH_DISPLAY must be 1080p, 1080i, 720p, or 480p\n", stderr);
         return false;
     }
+    SpuCallbacks spu_callbacks(&state);
+    state.spu = std::make_unique<VshSpu>(image, state.execution, spu_callbacks);
     active = &state;
     current = &state.main;
     current->id = LV2_BOOT_MAIN_PPU_ID;
@@ -1421,6 +1449,7 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
     current->cpu.cia = thread->pc;
     dispatch(&state, static_cast<uint32_t>(thread->pc));
     std::memcpy(thread->r, current->cpu.gpr, sizeof thread->r);
+    state.spu.reset();
     thread->pc = state.stop_pc;
     thread->lr = current->cpu.lr;
     thread->cr = current->cpu.cr;

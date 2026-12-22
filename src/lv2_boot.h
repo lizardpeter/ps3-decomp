@@ -138,8 +138,6 @@ struct lv2_boot {
     size_t user_allocation_count;
     struct lv2_shared_memory shared_memories[64];
     size_t shared_memory_count;
-    uint32_t spu_group_count;
-    uint32_t spu_thread_count;
     uint32_t rsx_event_queue_id;
     uint32_t rsx_dma_ctrl;
     uint32_t rsx_drv_info;

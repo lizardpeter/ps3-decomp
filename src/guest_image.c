@@ -79,9 +79,11 @@ bool guest_map(struct guest_image *image, uint32_t address, uint32_t size, bool 
     uint8_t *data = calloc(size, 1);
     if (!data)
         return false;
+    __atomic_add_fetch(&image->generation, 1, __ATOMIC_SEQ_CST);
     const size_t idx = image->count++;
     image->regions[idx] = (struct guest_region){address, size, data, writable};
     page_table_mark(image, idx);
+    __atomic_add_fetch(&image->generation, 1, __ATOMIC_SEQ_CST);
     return true;
 }
 
@@ -90,9 +92,12 @@ bool guest_unmap(struct guest_image *image, uint32_t address)
     for (size_t index = 0; index < image->count; ++index) {
         if (image->regions[index].base != address)
             continue;
-        free(image->regions[index].data);
+        uint8_t *data = image->regions[index].data;
+        __atomic_add_fetch(&image->generation, 1, __ATOMIC_SEQ_CST);
         image->regions[index] = image->regions[--image->count];
         page_table_rebuild(image);
+        __atomic_add_fetch(&image->generation, 1, __ATOMIC_SEQ_CST);
+        free(data);
         return true;
     }
     return false;
@@ -127,6 +132,18 @@ uint8_t *guest_span(struct guest_image *image, uint64_t address, size_t size, bo
             return region->data + (size_t)(address - region->base);
     }
     return NULL;
+}
+
+uint8_t *guest_span_shared(struct guest_image *image, uint64_t address, size_t size, bool write)
+{
+    for (;;) {
+        const uint32_t before = __atomic_load_n(&image->generation, __ATOMIC_SEQ_CST);
+        if (before & 1)
+            continue;
+        uint8_t *data = guest_span(image, address, size, write);
+        if (__atomic_load_n(&image->generation, __ATOMIC_SEQ_CST) == before)
+            return data;
+    }
 }
 
 static uint8_t *checked_span(struct guest_image *image, uint64_t address, size_t size, bool write)
