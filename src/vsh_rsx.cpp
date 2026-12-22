@@ -1034,7 +1034,7 @@ void VshRsx::shade_block(const Draw &draw, const Triangle &t, int x, int y, cons
     if (inputs >> rsx::input_position & 1) {
         const uint32_t window = reg(shader_window);
         block.in[0][0] = px;
-        block.in[0][1] = window >> 12 & 1 ? py : static_cast<float>(window & 0xfff) - py;
+        block.in[0][1] = window >> 12 & 1 ? static_cast<float>(window & 0xfff) - py : py; /* bottom or top origin */
         block.in[0][2] = at(t.z);
         block.in[0][3] = block.one_over_w;
     }

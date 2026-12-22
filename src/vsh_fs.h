@@ -24,6 +24,8 @@ public:
                         uint64_t out);
     uint32_t close_file(uint32_t fd);
     uint32_t stat_path(guest_image *memory, uint64_t path, uint64_t out);
+    /* Bytes on the host disk behind /dev_hdd0, or 0. */
+    uint64_t disk_size() const;
     uint32_t disk_free(guest_image *memory, uint64_t path, uint64_t total, uint64_t available);
     uint32_t fstat_file(guest_image *memory, uint32_t fd, uint64_t out);
     uint32_t make_directory(guest_image *memory, uint64_t path, uint32_t mode);

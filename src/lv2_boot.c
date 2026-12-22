@@ -17,7 +17,54 @@
 #define CELL_EFAULT UINT32_C(0x8001000d)
 #define CELL_EEXIST UINT32_C(0x80010014)
 #define CELL_EISCONN UINT32_C(0x80010015)
+#define CELL_ENOTCONN UINT32_C(0x80010016)
 #define CELL_EALIGN UINT32_C(0x80010010)
+
+/* Every synchronization object starts with its id. Ids are multiples of 0x100, so
+ * the low bit marks a free slot. A slot's next object gets a new generation, which
+ * keeps stale ids from finding it. Returns NULL when the table is full. */
+static void *claim_object(void *objects, size_t stride, size_t *count, uint32_t base)
+{
+    enum { index_shift = 8, generation_shift = 19, generations = 32 };
+    size_t index = 0;
+    uint32_t id = 0;
+    for (; index < *count; ++index) {
+        memcpy(&id, (char *)objects + index * stride, sizeof id);
+        if (id & 1)
+            break;
+    }
+    uint32_t generation = 0;
+    if (index < *count)
+        generation = ((id >> generation_shift) + 1) % generations;
+    else if (*count == LV2_BOOT_SYNC_CAPACITY)
+        return NULL;
+    else
+        ++*count;
+    void *object = (char *)objects + index * stride;
+    memset(object, 0, stride);
+    id = base + (uint32_t)(index << index_shift) + (generation << generation_shift);
+    memcpy(object, &id, sizeof id);
+    return object;
+}
+
+static uint32_t release_object(void *objects, size_t stride, size_t count, uint32_t wanted)
+{
+    for (size_t index = 0; index < count; ++index) {
+        char *object = (char *)objects + index * stride;
+        uint32_t id;
+        memcpy(&id, object, sizeof id);
+        if (id != wanted)
+            continue;
+        memset(object, 0, stride);
+        id |= 1;
+        memcpy(object, &id, sizeof id);
+        return 0;
+    }
+    return CELL_ESRCH;
+}
+
+#define CLAIM(table, count, base) claim_object(table, sizeof table[0], &count, UINT32_C(base))
+#define RELEASE(table, count, id) release_object(table, sizeof table[0], count, (uint32_t)(id))
 
 static uint32_t semaphore_create(struct lv2_boot *lv2, struct guest_image *memory,
                                  const uint64_t args[6])
@@ -34,16 +81,14 @@ static uint32_t semaphore_create(struct lv2_boot *lv2, struct guest_image *memor
     const uint32_t shared = (uint32_t)guest_read(memory, attr + 4, 4);
     if (shared != 0x100 && shared != 0x200)
         return CELL_ENOSYS;
-    if (lv2->semaphore_count == LV2_BOOT_SYNC_CAPACITY)
+    struct lv2_semaphore *semaphore = CLAIM(lv2->semaphores, lv2->semaphore_count, 0x96000000);
+    if (!semaphore)
         return CELL_EAGAIN;
-    struct lv2_semaphore *semaphore = &lv2->semaphores[lv2->semaphore_count];
-    semaphore->id = UINT32_C(0x96000000) + (uint32_t)lv2->semaphore_count * 0x100;
     semaphore->protocol = protocol;
     semaphore->value = initial;
     semaphore->maximum = maximum;
     memcpy(semaphore->name, data + 24, 8);
     semaphore->name[8] = '\0';
-    ++lv2->semaphore_count;
     guest_write(memory, args[0], 4, semaphore->id);
     printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (%s, %" PRId32 "/%" PRId32 ")\n",
            args[0], semaphore->id, semaphore->name, initial, maximum);
@@ -65,16 +110,14 @@ static uint32_t event_flag_create(struct lv2_boot *lv2, struct guest_image *memo
     const uint8_t *data = guest_span(memory, attr, 32, false);
     if (!data || !guest_span(memory, out, 4, true))
         return CELL_EFAULT;
-    if (lv2->event_flag_count == LV2_BOOT_SYNC_CAPACITY)
+    struct lv2_event_flag *flag = CLAIM(lv2->event_flags, lv2->event_flag_count, 0x98000000);
+    if (!flag)
         return CELL_EAGAIN;
-    struct lv2_event_flag *flag = &lv2->event_flags[lv2->event_flag_count];
-    flag->id = UINT32_C(0x98000000) + (uint32_t)lv2->event_flag_count * 0x100;
     flag->protocol = (uint32_t)guest_read(memory, attr, 4);
     flag->type = (uint32_t)guest_read(memory, attr + 20, 4);
     flag->value = init;
     memcpy(flag->name, data + 24, 8);
     flag->name[8] = '\0';
-    ++lv2->event_flag_count;
     guest_write(memory, out, 4, flag->id);
     printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (%s, init 0x%" PRIx64 ")\n",
            out, flag->id, flag->name, init);
@@ -101,17 +144,14 @@ static uint32_t mutex_create(struct lv2_boot *lv2, struct guest_image *memory,
     if (protocol < 1 || protocol > 3 || (recursive != 0x10 && recursive != 0x20)
         || (shared != 0x100 && shared != 0x200))
         return CELL_EINVAL;
-    if (lv2->mutex_count == LV2_BOOT_SYNC_CAPACITY)
+    struct lv2_mutex *mutex = CLAIM(lv2->mutexes, lv2->mutex_count, 0x85000000);
+    if (!mutex)
         return CELL_EAGAIN;
-
-    struct lv2_mutex *mutex = &lv2->mutexes[lv2->mutex_count];
-    mutex->id = UINT32_C(0x85000000) + (uint32_t)lv2->mutex_count * 0x100;
     mutex->protocol = protocol;
     mutex->recursive = recursive == 0x10;
     memcpy(mutex->name, data + 32, 8);
     mutex->name[8] = '\0';
     guest_write(memory, out, 4, mutex->id);
-    ++lv2->mutex_count;
     printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (%s, %s)\n",
            out, mutex->id, mutex->name, mutex->recursive ? "recursive" : "non-recursive");
     return 0;
@@ -123,6 +163,19 @@ struct lv2_mutex *lv2_boot_get_mutex(struct lv2_boot *lv2, uint32_t id)
         if (lv2->mutexes[index].id == id)
             return &lv2->mutexes[index];
     return NULL;
+}
+
+static uint32_t mutex_destroy(struct lv2_boot *lv2, uint32_t id)
+{
+    const struct lv2_mutex *mutex = lv2_boot_get_mutex(lv2, id);
+    if (!mutex)
+        return CELL_ESRCH;
+    if (mutex->owner)
+        return CELL_EBUSY;
+    for (size_t index = 0; index < lv2->condition_count; ++index)
+        if (!(lv2->conditions[index].id & 1) && lv2->conditions[index].mutex_id == id)
+            return CELL_EPERM;
+    return RELEASE(lv2->mutexes, lv2->mutex_count, id);
 }
 
 const struct lv2_condition *lv2_boot_get_condition(const struct lv2_boot *lv2, uint32_t id)
@@ -166,16 +219,13 @@ static uint32_t condition_create(struct lv2_boot *lv2, struct guest_image *memor
     const uint32_t shared = (uint32_t)guest_read(memory, attr, 4);
     if (shared != 0x100 && shared != 0x200)
         return CELL_EINVAL;
-    if (lv2->condition_count == LV2_BOOT_SYNC_CAPACITY)
+    struct lv2_condition *condition = CLAIM(lv2->conditions, lv2->condition_count, 0x86000000);
+    if (!condition)
         return CELL_EAGAIN;
-
-    struct lv2_condition *condition = &lv2->conditions[lv2->condition_count];
-    condition->id = UINT32_C(0x86000000) + (uint32_t)lv2->condition_count * 0x100;
     condition->mutex_id = mutex_id;
     memcpy(condition->name, data + 16, 8);
     condition->name[8] = '\0';
     guest_write(memory, out, 4, condition->id);
-    ++lv2->condition_count;
     printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (%s, mutex 0x%08" PRIx32 ")\n",
            out, condition->id, condition->name, mutex_id);
     return 0;
@@ -189,16 +239,13 @@ static uint32_t light_mutex_create(struct lv2_boot *lv2, struct guest_image *mem
         return CELL_EINVAL;
     if (!guest_span(memory, args[0], 4, true) || !guest_span(memory, args[2], 20, true))
         return CELL_EFAULT;
-    if (lv2->light_mutex_count == LV2_BOOT_SYNC_CAPACITY)
+    struct lv2_light_mutex *mutex = CLAIM(lv2->light_mutexes, lv2->light_mutex_count, 0x95000000);
+    if (!mutex)
         return CELL_EAGAIN;
-
-    struct lv2_light_mutex *mutex = &lv2->light_mutexes[lv2->light_mutex_count];
-    mutex->id = UINT32_C(0x95000000) + (uint32_t)lv2->light_mutex_count * 0x100;
     mutex->protocol = protocol;
     mutex->control = (uint32_t)args[2];
     mutex->name = (args[3] & UINT32_C(0x80000000)) ? args[4] : 0;
     guest_write(memory, args[0], 4, mutex->id);
-    ++lv2->light_mutex_count;
     printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (control 0x%08" PRIx32 ")\n",
            args[0], mutex->id, mutex->control);
     return 0;
@@ -214,31 +261,17 @@ static uint32_t rwlock_create(struct lv2_boot *lv2, struct guest_image *memory,
     const uint32_t shared = (uint32_t)guest_read(memory, attr + 4, 4);
     if ((protocol != 1 && protocol != 2) || (shared != 0x100 && shared != 0x200))
         return CELL_EINVAL;
-    if (lv2->rwlock_count == LV2_BOOT_SYNC_CAPACITY)
+    struct lv2_rwlock *lock = CLAIM(lv2->rwlocks, lv2->rwlock_count, 0x88000000);
+    if (!lock)
         return CELL_EAGAIN;
-
-    struct lv2_rwlock *lock = &lv2->rwlocks[lv2->rwlock_count];
-    lock->id = UINT32_C(0x88000000) + (uint32_t)lv2->rwlock_count * 0x100;
     lock->protocol = protocol;
     lock->readers = 0;
     lock->writers = 0;
     memcpy(lock->name, data + 24, 8);
     lock->name[8] = '\0';
     guest_write(memory, out, 4, lock->id);
-    ++lv2->rwlock_count;
     printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (%s)\n", out, lock->id, lock->name);
     return 0;
-}
-
-static uint32_t rwlock_destroy(struct lv2_boot *lv2, uint32_t id)
-{
-    for (size_t index = 0; index < lv2->rwlock_count; ++index) {
-        if (lv2->rwlocks[index].id == id) {
-            lv2->rwlocks[index].id = 0;
-            return 0;
-        }
-    }
-    return CELL_ESRCH;
 }
 
 /* All read acquisitions in this host belong to its single PPU thread. */
@@ -300,11 +333,9 @@ static uint32_t event_queue_create(struct lv2_boot *lv2, struct guest_image *mem
             if (lv2->event_queues[index].key == key)
                 return CELL_EEXIST;
     }
-    if (lv2->event_queue_count == LV2_BOOT_SYNC_CAPACITY)
+    struct lv2_event_queue *queue = CLAIM(lv2->event_queues, lv2->event_queue_count, 0x8d000000);
+    if (!queue)
         return CELL_EAGAIN;
-
-    struct lv2_event_queue *queue = &lv2->event_queues[lv2->event_queue_count];
-    queue->id = UINT32_C(0x8d000000) + (uint32_t)lv2->event_queue_count * 0x100;
     queue->key = key;
     queue->protocol = protocol;
     queue->type = type;
@@ -312,7 +343,6 @@ static uint32_t event_queue_create(struct lv2_boot *lv2, struct guest_image *mem
     memcpy(queue->name, data + 8, 8);
     queue->name[8] = '\0';
     guest_write(memory, out, 4, queue->id);
-    ++lv2->event_queue_count;
     printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (%s, capacity %" PRIu32 ")\n",
            out, queue->id, queue->name, capacity);
     return 0;
@@ -325,16 +355,13 @@ static uint32_t event_port_create(struct lv2_boot *lv2, struct guest_image *memo
         return CELL_EFAULT;
     if (type != 1 && type != 3)
         return CELL_EINVAL;
-    if (lv2->event_port_count == LV2_BOOT_SYNC_CAPACITY)
+    struct lv2_event_port *port = CLAIM(lv2->event_ports, lv2->event_port_count, 0x0e000000);
+    if (!port)
         return CELL_EAGAIN;
-
-    struct lv2_event_port *port = &lv2->event_ports[lv2->event_port_count];
-    port->id = UINT32_C(0x0e000000) + (uint32_t)lv2->event_port_count * 0x100;
     port->type = type;
     port->name = name;
     port->queue_id = 0;
     guest_write(memory, out, 4, port->id);
-    ++lv2->event_port_count;
     printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 "\n", out, port->id);
     return 0;
 }
@@ -476,6 +503,22 @@ static uint32_t memory_free(struct lv2_boot *lv2, struct guest_image *memory, ui
     return CELL_EINVAL;
 }
 
+/* The lowest free address in [from, limit), or 0. */
+static uint64_t find_gap(const struct guest_image *memory, uint64_t from, uint64_t size,
+                         uint64_t align, uint64_t limit)
+{
+    uint64_t base = (from + align - 1) & ~(align - 1);
+    for (size_t index = 0; index < memory->count && base + size <= limit;) {
+        const struct guest_region *region = &memory->regions[index++];
+        const uint64_t end = (uint64_t)region->base + region->size;
+        if (base < end && base + size > region->base) {
+            base = (end + align - 1) & ~(align - 1);
+            index = 0;
+        }
+    }
+    return size && base + size <= limit ? base : 0;
+}
+
 uint32_t lv2_boot_create_ppu_thread(struct lv2_boot *lv2, struct guest_image *memory,
                                    const uint64_t args[8])
 {
@@ -516,19 +559,26 @@ uint32_t lv2_boot_create_ppu_thread(struct lv2_boot *lv2, struct guest_image *me
     if (size > memory_pool_size)
         return CELL_ENOMEM;
     size = size ? (size + 0xfff) & ~UINT64_C(0xfff) : 0x1000;
-    const uint32_t base = lv2->next_stack ? lv2->next_stack : 0xd0010000;
-    if (size > memory_pool_size - lv2->memory_committed || size > UINT64_C(0xe0000000) - base)
+    if (size > memory_pool_size - lv2->memory_committed)
         return CELL_ENOMEM;
-    if (lv2->thread_count == LV2_BOOT_THREAD_CAPACITY)
+    size_t slot = 0;
+    while (slot < lv2->thread_count && lv2->threads[slot].id)
+        ++slot;
+    if (slot == LV2_BOOT_THREAD_CAPACITY)
         return CELL_EAGAIN;
-    if (!guest_map(memory, base, (uint32_t)size, true))
+    const uint64_t base = find_gap(memory, 0xd0010000, size, 0x1000, 0xe0000000);
+    if (!base || !guest_map(memory, (uint32_t)base, (uint32_t)size, true))
         return CELL_ENOMEM;
 
-    thread.stack_base = base;
+    thread.stack_base = (uint32_t)base;
     thread.stack_size = (uint32_t)size;
-    const uint32_t id = first_worker_id + (uint32_t)lv2->thread_count;
-    lv2->threads[lv2->thread_count++] = thread;
-    lv2->next_stack = base + thread.stack_size;
+    if (slot == lv2->thread_count)
+        ++lv2->thread_count;
+    else
+        thread.generation = (lv2->threads[slot].generation + 1) % 0x800;
+    const uint32_t id = first_worker_id + (uint32_t)slot + (thread.generation << 12);
+    thread.id = id;
+    lv2->threads[slot] = thread;
     lv2->memory_committed += thread.stack_size;
     guest_write(memory, args[0], 8, id);
     printf("LV2 52 created PPU thread 0x%08" PRIx32 " (%s), entry 0x%08" PRIx32
@@ -539,8 +589,21 @@ uint32_t lv2_boot_create_ppu_thread(struct lv2_boot *lv2, struct guest_image *me
 
 const struct lv2_ppu_thread *lv2_boot_get_ppu_thread(const struct lv2_boot *lv2, uint32_t id)
 {
-    const uint32_t index = id - first_worker_id;
-    return index < lv2->thread_count ? &lv2->threads[index] : NULL;
+    for (size_t index = 0; id && index < lv2->thread_count; ++index)
+        if (lv2->threads[index].id == id)
+            return &lv2->threads[index];
+    return NULL;
+}
+
+void lv2_boot_release_ppu_thread(struct lv2_boot *lv2, struct guest_image *memory, uint32_t id)
+{
+    const struct lv2_ppu_thread *found = lv2_boot_get_ppu_thread(lv2, id);
+    if (!found)
+        return;
+    struct lv2_ppu_thread *thread = &lv2->threads[found - lv2->threads];
+    guest_unmap(memory, thread->stack_base);
+    lv2->memory_committed -= thread->stack_size;
+    *thread = (struct lv2_ppu_thread){.generation = thread->generation};
 }
 
 static uint32_t system_manager_get_params(struct guest_image *memory, const uint64_t args[6])
@@ -556,6 +619,53 @@ static uint32_t system_manager_get_params(struct guest_image *memory, const uint
             return CELL_EFAULT;
     for (size_t i = 0; i < sizeof defaults / sizeof defaults[0]; ++i)
         guest_write(memory, args[i], defaults[i].width, defaults[i].value);
+    return 0;
+}
+
+static uint32_t shared_memory_create(struct lv2_boot *lv2, struct guest_image *memory,
+                                     uint64_t size, uint64_t out)
+{
+    enum { capacity = sizeof lv2->shared_memories / sizeof lv2->shared_memories[0] };
+    if (!guest_span(memory, out, 4, true))
+        return CELL_EFAULT;
+    size_t slot = 0;
+    while (slot < lv2->shared_memory_count && lv2->shared_memories[slot].id)
+        ++slot;
+    if (slot == capacity)
+        return CELL_ENOMEM;
+    if (slot == lv2->shared_memory_count)
+        ++lv2->shared_memory_count;
+    struct lv2_shared_memory *shared = &lv2->shared_memories[slot];
+    shared->id = UINT32_C(0x44000000) + (uint32_t)slot;
+    shared->size = (uint32_t)((size + 0xffff) & ~UINT64_C(0xffff));
+    shared->mapped_addr = 0;
+    guest_write(memory, out, 4, shared->id);
+    printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (%" PRIu32 " bytes)\n", out, shared->id, shared->size);
+    return 0;
+}
+
+static uint32_t reserve_range(struct lv2_boot *lv2, const struct guest_image *memory, uint64_t size,
+                              uint64_t align, uint64_t *out)
+{
+    enum { capacity = sizeof lv2->reserved_ranges / sizeof lv2->reserved_ranges[0] };
+    const uint64_t limit = UINT64_C(0xc0000000);
+    uint64_t base = find_gap(memory, 0x30000000, size, align, limit);
+    for (size_t i = 0; base && i < capacity;) {
+        const uint64_t start = lv2->reserved_ranges[i].base, end = start + lv2->reserved_ranges[i].size;
+        ++i;
+        if (base < end && base + size > start) {
+            base = find_gap(memory, end, size, align, limit);
+            i = 0;
+        }
+    }
+    size_t slot = 0;
+    while (slot < capacity && lv2->reserved_ranges[slot].size)
+        ++slot;
+    if (!base || slot == capacity)
+        return CELL_ENOMEM;
+    lv2->reserved_ranges[slot].base = (uint32_t)base;
+    lv2->reserved_ranges[slot].size = (uint32_t)size;
+    *out = base;
     return 0;
 }
 
@@ -605,10 +715,10 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         const uint32_t id = (uint32_t)args[0];
         if (id == LV2_BOOT_MAIN_PPU_ID)
             return 0;
-        const uint32_t index = id - first_worker_id;
-        if (index >= lv2->thread_count)
+        const struct lv2_ppu_thread *thread = lv2_boot_get_ppu_thread(lv2, id);
+        if (!thread)
             return CELL_ESRCH;
-        lv2->threads[index].priority = (int32_t)args[1];
+        lv2->threads[thread - lv2->threads].priority = (int32_t)args[1];
         return 0;
     }
     case 48: {
@@ -677,25 +787,25 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         return event_flag_create(lv2, memory, args);
     case 83:
         puts(" sys_event_flag_destroy");
-        return 0;
+        return RELEASE(lv2->event_flags, lv2->event_flag_count, args[0]);
     case 90:
         puts(" sys_semaphore_create");
         return semaphore_create(lv2, memory, args);
     case 91:
         puts(" sys_semaphore_destroy");
-        return 0;
+        return RELEASE(lv2->semaphores, lv2->semaphore_count, args[0]);
     case 95:
         puts(" _sys_lwmutex_create");
         return light_mutex_create(lv2, memory, args);
     case 96:
         puts(" _sys_lwmutex_destroy");
-        return 0;
+        return RELEASE(lv2->light_mutexes, lv2->light_mutex_count, args[0]);
     case 100:
         puts(" sys_mutex_create");
         return mutex_create(lv2, memory, args[0], args[1]);
     case 101:
         puts(" sys_mutex_destroy");
-        return 0;
+        return mutex_destroy(lv2, (uint32_t)args[0]);
     case 102:
         puts(" sys_mutex_lock");
         return lv2_boot_change_mutex(lv2_boot_get_mutex(lv2, (uint32_t)args[0]), LV2_BOOT_MAIN_PPU_ID, true);
@@ -707,19 +817,17 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         return condition_create(lv2, memory, args[0], (uint32_t)args[1], args[2]);
     case 106:
         puts(" sys_cond_destroy");
-        return 0;
+        return RELEASE(lv2->conditions, lv2->condition_count, args[0]);
     case 111: {
         puts(" _sys_lwcond_create");
         if (!guest_span(memory, args[0], 4, true))
             return CELL_EFAULT;
-        if (lv2->light_cond_count == LV2_BOOT_SYNC_CAPACITY)
+        struct lv2_light_cond *cond = CLAIM(lv2->light_conds, lv2->light_cond_count, 0x97000000);
+        if (!cond)
             return CELL_EAGAIN;
-        struct lv2_light_cond *cond = &lv2->light_conds[lv2->light_cond_count];
-        cond->id = UINT32_C(0x97000000) + (uint32_t)lv2->light_cond_count * 0x100;
         cond->lwmutex_id = (uint32_t)args[1];
         cond->control = (uint32_t)args[2];
         cond->name = args[3];
-        ++lv2->light_cond_count;
         guest_write(memory, args[0], 4, cond->id);
         printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (control 0x%08" PRIx32 ")\n",
                args[0], cond->id, cond->control);
@@ -727,7 +835,7 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     }
     case 112:
         puts(" _sys_lwcond_destroy");
-        return 0;
+        return RELEASE(lv2->light_conds, lv2->light_cond_count, args[0]);
     case 118: {
         puts(" sys_event_flag_clear");
         struct lv2_event_flag *flag = lv2_boot_get_event_flag(lv2, (uint32_t)args[0]);
@@ -741,7 +849,7 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         return rwlock_create(lv2, memory, args[0], args[1]);
     case 121:
         puts(" sys_rwlock_destroy");
-        return rwlock_destroy(lv2, (uint32_t)args[0]);
+        return RELEASE(lv2->rwlocks, lv2->rwlock_count, args[0]);
     case 122:
     case 123:
         puts(number == 122 ? " sys_rwlock_rlock" : " sys_rwlock_tryrlock");
@@ -759,18 +867,32 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 128:
         puts(" sys_event_queue_create");
         return event_queue_create(lv2, memory, args);
+    case 129:
+        puts(" sys_event_queue_destroy");
+        return RELEASE(lv2->event_queues, lv2->event_queue_count, args[0]);
     case 134:
         puts(" sys_event_port_create");
         return event_port_create(lv2, memory, args[0], (uint32_t)args[1], args[2]);
     case 135:
         puts(" sys_event_port_destroy");
-        return 0;
+        for (size_t i = 0; i < lv2->event_port_count; ++i)
+            if (lv2->event_ports[i].id == (uint32_t)args[0] && lv2->event_ports[i].queue_id)
+                return CELL_EISCONN;
+        return RELEASE(lv2->event_ports, lv2->event_port_count, args[0]);
     case 136:
         puts(" sys_event_port_connect_local");
         return event_port_connect(lv2, (uint32_t)args[0], (uint32_t)args[1], false);
     case 137:
         puts(" sys_event_port_disconnect");
-        return 0;
+        for (size_t i = 0; i < lv2->event_port_count; ++i) {
+            if (lv2->event_ports[i].id != (uint32_t)args[0])
+                continue;
+            if (!lv2->event_ports[i].queue_id)
+                return CELL_ENOTCONN;
+            lv2->event_ports[i].queue_id = 0;
+            return 0;
+        }
+        return CELL_ESRCH;
     case 139: {
         puts(" sys_event_flag_get");
         struct lv2_event_flag *flag = lv2_boot_get_event_flag(lv2, (uint32_t)args[0]);
@@ -874,46 +996,31 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     case 341:
         puts(" sys_memory_container_create");
         return memory_container_create(lv2, memory, args[0], args[1]);
-    case 328: {
+    case 328:
         puts(" sys_mmapper_allocate_shared_memory_from_container_ext");
-        if (!guest_span(memory, args[6], 4, true))
-            return CELL_EFAULT;
-        if (lv2->shared_memory_count >= 64)
-            return CELL_ENOMEM;
-        struct lv2_shared_memory *shm = &lv2->shared_memories[lv2->shared_memory_count];
-        shm->id = UINT32_C(0x44000000) + (uint32_t)lv2->shared_memory_count;
-        shm->size = (uint32_t)((args[1] + 0xffff) & ~UINT64_C(0xffff));
-        shm->mapped_addr = 0;
-        ++lv2->shared_memory_count;
-        guest_write(memory, args[6], 4, shm->id);
-        printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (%" PRIu32 " bytes)\n",
-               args[6], shm->id, shm->size);
-        return 0;
-    }
+        return shared_memory_create(lv2, memory, args[1], args[6]);
+
     case 329:
         puts(" sys_mmapper_free_shared_memory");
-        return 0;
+        for (size_t i = 0; i < lv2->shared_memory_count; ++i) {
+            if (!args[0] || lv2->shared_memories[i].id != (uint32_t)args[0])
+                continue;
+            if (lv2->shared_memories[i].mapped_addr)
+                return CELL_EBUSY;
+            lv2->shared_memories[i].id = 0;
+            return 0;
+        }
+        return CELL_ESRCH;
     case 330: {
         puts(" sys_mmapper_allocate_address");
         if (!guest_span(memory, args[3], 4, true))
             return CELL_EFAULT;
         const uint64_t size = args[0];
         const uint64_t align = args[2] >= 0x10000000 ? args[2] : 0x10000000;
-        uint64_t base = lv2->next_mmapper_address ? lv2->next_mmapper_address : 0x30000000;
-        base = (base + align - 1) & ~(align - 1);
-        for (size_t r = 0; r < memory->count && base + size <= UINT64_C(0xc0000000);) {
-            const uint64_t rbase = memory->regions[r].base;
-            const uint64_t rend = rbase + memory->regions[r].size;
-            if (base < rend && base + size > rbase) {
-                base = (rend + align - 1) & ~(align - 1);
-                r = 0;
-            } else {
-                ++r;
-            }
-        }
-        if (!size || base + size > UINT64_C(0xc0000000))
-            return CELL_ENOMEM;
-        lv2->next_mmapper_address = (uint32_t)(base + size);
+        uint64_t base;
+        const uint32_t result = reserve_range(lv2, memory, size, align, &base);
+        if (result)
+            return result;
         guest_write(memory, args[3], 4, base);
         printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx64 " (%" PRIu64 " bytes reserved)\n",
                args[3], base, size);
@@ -921,23 +1028,16 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
     }
     case 331:
         puts(" sys_mmapper_free_address");
-        return 0;
-    case 332: {
+        for (size_t i = 0; i < sizeof lv2->reserved_ranges / sizeof lv2->reserved_ranges[0]; ++i)
+            if (lv2->reserved_ranges[i].size && lv2->reserved_ranges[i].base == (uint32_t)args[0]) {
+                lv2->reserved_ranges[i].base = lv2->reserved_ranges[i].size = 0;
+                return 0;
+            }
+        return CELL_EINVAL;
+    case 332:
         puts(" sys_mmapper_allocate_shared_memory");
-        if (!guest_span(memory, args[3], 4, true))
-            return CELL_EFAULT;
-        if (lv2->shared_memory_count >= 64)
-            return CELL_ENOMEM;
-        struct lv2_shared_memory *shm = &lv2->shared_memories[lv2->shared_memory_count];
-        shm->id = UINT32_C(0x44000000) + (uint32_t)lv2->shared_memory_count;
-        shm->size = (uint32_t)((args[1] + 0xffff) & ~UINT64_C(0xffff));
-        shm->mapped_addr = 0;
-        ++lv2->shared_memory_count;
-        guest_write(memory, args[3], 4, shm->id);
-        printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (%" PRIu32 " bytes)\n",
-               args[3], shm->id, shm->size);
-        return 0;
-    }
+        return shared_memory_create(lv2, memory, args[1], args[3]);
+
     case 334: {
         puts(" sys_mmapper_map_shared_memory");
         const uint32_t addr = (uint32_t)args[0];
@@ -996,25 +1096,21 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         }
         return CELL_ESRCH;
     }
-    case 339: {
+    case 339:
         puts(" sys_mmapper_allocate_shared_memory_ext");
-        if (!guest_span(memory, args[5], 4, true))
-            return CELL_EFAULT;
-        if (lv2->shared_memory_count >= 64)
-            return CELL_ENOMEM;
-        struct lv2_shared_memory *shm = &lv2->shared_memories[lv2->shared_memory_count];
-        shm->id = UINT32_C(0x44000000) + (uint32_t)lv2->shared_memory_count;
-        shm->size = (uint32_t)((args[1] + 0xffff) & ~UINT64_C(0xffff));
-        shm->mapped_addr = 0;
-        ++lv2->shared_memory_count;
-        guest_write(memory, args[5], 4, shm->id);
-        printf("  out[0x%08" PRIx64 "] = 0x%08" PRIx32 " (%" PRIu32 " bytes)\n",
-               args[5], shm->id, shm->size);
-        return 0;
-    }
+        return shared_memory_create(lv2, memory, args[1], args[5]);
+
     case 345:
         puts(" sys_mmapper_free_shared_memory");
-        return 0;
+        for (size_t i = 0; i < lv2->shared_memory_count; ++i) {
+            if (!args[0] || lv2->shared_memories[i].id != (uint32_t)args[0])
+                continue;
+            if (lv2->shared_memories[i].mapped_addr)
+                return CELL_EBUSY;
+            lv2->shared_memories[i].id = 0;
+            return 0;
+        }
+        return CELL_ESRCH;
     case 348:
         puts(" sys_memory_allocate");
         return memory_allocate(lv2, memory, args[0], args[1], args[2], NULL);
@@ -1257,7 +1353,7 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
             return CELL_EFAULT;
         memset(info, 0, 0x40);
         memcpy(info, "PS3_HDD", 7);
-        guest_write(memory, args[1] + 0x28, 8, UINT64_C(0x04000000)); /* 32 GiB @ 512B */
+        guest_write(memory, args[1] + 0x28, 8, lv2->disk_sectors ? lv2->disk_sectors : UINT64_C(0x04000000));
         guest_write(memory, args[1] + 0x30, 4, 512);                  /* sector size */
         guest_write(memory, args[1] + 0x38, 1, 1);                    /* writable */
         guest_write(memory, args[1] + 0x3c, 4, 2);                    /* region count */
@@ -1470,9 +1566,8 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         guest_write(memory, drv_info + 0x24, 4, UINT32_C(0x00000000)); /* reportsOffset */
         guest_write(memory, drv_info + 0x28, 4, UINT32_C(0x00001400)); /* reportsReportOffset */
         guest_write(memory, drv_info + 0x3c, 4, (uint32_t)args[5]);    /* systemModeFlags */
-        if (lv2->event_queue_count < LV2_BOOT_SYNC_CAPACITY) {
-            struct lv2_event_queue *q = &lv2->event_queues[lv2->event_queue_count++];
-            q->id = UINT32_C(0x8d00f000);
+        struct lv2_event_queue *q = CLAIM(lv2->event_queues, lv2->event_queue_count, 0x8d000000);
+        if (q) {
             q->key = 0;
             q->protocol = 2;
             q->type = 1;

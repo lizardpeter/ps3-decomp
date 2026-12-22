@@ -437,6 +437,13 @@ try {
 }
 
 /* Free bytes in total, and free bytes a process may use. */
+uint64_t VshFs::disk_size() const
+{
+    std::error_code error;
+    const fs::space_info space = hdd0_root_.empty() ? fs::space_info{} : fs::space(hdd0_root_, error);
+    return error ? 0 : space.capacity;
+}
+
 uint32_t VshFs::disk_free(guest_image *memory, uint64_t address, uint64_t total, uint64_t available)
 try {
     std::string path;

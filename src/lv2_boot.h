@@ -48,8 +48,8 @@ struct lv2_rwlock {
 };
 
 struct lv2_event_queue {
-    uint64_t key;
     uint32_t id;
+    uint64_t key;
     uint32_t protocol;
     uint32_t type;
     uint32_t capacity;
@@ -57,8 +57,8 @@ struct lv2_event_queue {
 };
 
 struct lv2_event_port {
-    uint64_t name;
     uint32_t id;
+    uint64_t name;
     uint32_t type;
     uint32_t queue_id;
 };
@@ -75,6 +75,8 @@ struct lv2_user_allocation {
 };
 
 struct lv2_ppu_thread {
+    uint32_t id; /* 0 in a free slot */
+    uint32_t generation;
     uint32_t entry;
     uint32_t toc;
     uint32_t tls;
@@ -130,10 +132,11 @@ struct lv2_boot {
     uint32_t container_count;
     struct lv2_ppu_thread threads[LV2_BOOT_THREAD_CAPACITY];
     size_t thread_count;
-    uint32_t next_stack;
     uint32_t memory_committed;
     uint32_t next_allocation;
-    uint32_t next_mmapper_address;
+    struct {
+        uint32_t base, size;
+    } reserved_ranges[16];
     struct lv2_user_allocation user_allocations[GUEST_REGION_COUNT];
     size_t user_allocation_count;
     struct lv2_shared_memory shared_memories[64];
@@ -151,6 +154,7 @@ struct lv2_boot {
     uint32_t rsx_display_h;
     uint32_t rsx_display_pitch[8];
     uint32_t rsx_display_offset[8];
+    uint64_t disk_sectors; /* size of the hard disk, or 0 for 32 GiB */
     int64_t clock_offset; /* guest wall clock minus host wall clock, seconds */
     int32_t timezone_minutes;
     int32_t summer_time_minutes;
@@ -186,6 +190,9 @@ struct lv2_memory_container *lv2_boot_get_container(struct lv2_boot *lv2, uint32
 uint32_t lv2_boot_create_ppu_thread(struct lv2_boot *lv2, struct guest_image *memory,
                                    const uint64_t args[8]);
 const struct lv2_ppu_thread *lv2_boot_get_ppu_thread(const struct lv2_boot *lv2, uint32_t id);
+
+/* The thread must have ended. Its stack goes back to the pool. */
+void lv2_boot_release_ppu_thread(struct lv2_boot *lv2, struct guest_image *memory, uint32_t id);
 
 uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_t pc,
                       uint64_t number, const uint64_t args[8]);

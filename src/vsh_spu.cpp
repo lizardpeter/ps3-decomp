@@ -19,8 +19,8 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr uint32_t cell_eagain = 0x80010001, cell_einval = 0x80010002, cell_enosys = 0x80010003,
-    cell_esrch = 0x80010005, cell_enoent = 0x80010006, cell_ebusy = 0x8001000a, cell_efault = 0x8001000d,
-    cell_estat = 0x8001000f, cell_eisconn = 0x80010019, cell_enotconn = 0x8001001a;
+    cell_esrch = 0x80010005, cell_enoent = 0x80010006, cell_enoexec = 0x80010007, cell_ebusy = 0x8001000a, cell_efault = 0x8001000d,
+    cell_estat = 0x8001000f, cell_eisconn = 0x80010015, cell_enotconn = 0x80010016;
 
 constexpr uint32_t line_size = 128;
 
@@ -749,21 +749,21 @@ uint32_t VshSpu::import_image(const uint64_t args[8])
     if (!elf || !guest_span(memory_, args[0], 16, true))
         return cell_efault;
     if (size < 52 || std::memcmp(elf, "\x7f" "ELF\x01\x02", 6))
-        return 0x80010010; /* CELL_ENOEXEC */
+        return cell_enoexec;
     Image image;
     image.entry = be32(elf + 24);
     const uint32_t headers = be32(elf + 28), step = be32(elf + 40) & 0xffff, count = be32(elf + 44) >> 16;
     for (uint32_t i = 0; i < count; ++i) {
         const uint64_t at = headers + static_cast<uint64_t>(i) * step;
         if (at + 32 > size)
-            return 0x80010010;
+            return cell_enoexec;
         const uint8_t *header = elf + at;
         const uint32_t offset = be32(header + 4), address = be32(header + 8), bytes = be32(header + 16), total = be32(header + 20);
         if (be32(header) != 1 || !total)
             continue;
         if (bytes > total || offset > size || bytes > size - offset || total > SpuCore::local_store_size
             || address > SpuCore::local_store_size - total)
-            return 0x80010010;
+            return cell_enoexec;
         Image::Segment segment{address, std::vector<uint8_t>(total)};
         std::memcpy(segment.data.data(), elf + offset, bytes);
         image.segments.push_back(std::move(segment));

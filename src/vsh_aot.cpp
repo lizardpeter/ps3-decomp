@@ -20,6 +20,7 @@
 #include <mutex>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -29,6 +30,7 @@ constexpr uint32_t cell_esrch = 0x80010005;
 constexpr uint32_t cell_eperm = 0x80010009;
 constexpr uint32_t cell_ebusy = 0x8001000a;
 constexpr uint32_t cell_etimedout = 0x8001000b;
+constexpr uint32_t cell_ecanceled = 0x80010013;
 
 enum class WaitKind { none, mutex, condition, semaphore, event_queue, event_flag, spu_group };
 
@@ -54,6 +56,7 @@ struct PpuRunner {
     uint32_t wait_id{};
     lv2_mutex *mutex{};
     EventMessage received_event{};
+    bool queue_destroyed{};
     uint64_t wait_bitptn{};
     uint32_t wait_mode{};
     uint64_t flag_result{};
@@ -402,6 +405,8 @@ static uint32_t receive_event_queue(ppu_context *ctx, uint32_t id, uint64_t time
         timeout = 50000;
     if (!wait_on_object(WaitKind::event_queue, id, timeout))
         return cell_etimedout;
+    if (std::exchange(current->queue_destroyed, false))
+        return cell_ecanceled;
     ctx->gpr[4] = current->received_event.source;
     ctx->gpr[5] = current->received_event.data1;
     ctx->gpr[6] = current->received_event.data2;
@@ -547,6 +552,32 @@ static void worker_entry(Dispatch *state, PpuRunner *worker, uint32_t address)
     state->changed.notify_all();
 }
 
+/* Takes back an ended thread's slot, host thread and stack. */
+static void reclaim_worker(PpuRunner &worker)
+{
+    /* The host thread still needs the execution lock to finish. */
+    execution_lock->unlock();
+    worker.host.join();
+    execution_lock->lock();
+    lv2_boot_release_ppu_thread(active->lv2, active->memory, worker.id);
+    worker = PpuRunner{};
+}
+
+static bool joinable(uint32_t id)
+{
+    const auto *thread = lv2_boot_get_ppu_thread(active->lv2, id);
+    return thread && thread->flags & 1;
+}
+
+static bool has_waiters(uint32_t id)
+{
+    const auto waits = [id](const PpuRunner &thread) {
+        return thread.waiting != WaitKind::none && thread.waiting != WaitKind::spu_group
+            && (thread.waiting == WaitKind::mutex ? thread.mutex->id == id : thread.wait_id == id);
+    };
+    return waits(active->main) || std::any_of(active->workers.begin(), active->workers.end(), waits);
+}
+
 static uint32_t start_worker(uint32_t id)
 {
     const auto *thread = lv2_boot_get_ppu_thread(active->lv2, id);
@@ -599,16 +630,35 @@ extern "C" void lv2_syscall(ppu_context *ctx)
             ctx->gpr[3] = cell_esrch;
             break;
         }
+        if (!(thread->flags & 1)) {
+            ctx->gpr[3] = cell_einval;
+            break;
+        }
         std::printf("LV2 44 PPU 0x%08" PRIx32 " joining PPU 0x%08" PRIx32 " (%s)\n",
                     current->id, object, thread->name);
         active->changed.wait(*execution_lock, [&] { return worker.exited || active->shutting_down; });
         stop_if_shutting_down();
         if (ctx->gpr[4])
             guest_write(active->memory, ctx->gpr[4], 8, worker.exit_status);
+        reclaim_worker(worker);
         ctx->gpr[3] = 0;
         break;
     }
+    case 45: {
+        const auto *thread = lv2_boot_get_ppu_thread(active->lv2, object);
+        if (!thread) {
+            ctx->gpr[3] = cell_esrch;
+            break;
+        }
+        const size_t slot = static_cast<size_t>(thread - active->lv2->threads);
+        ctx->gpr[3] = thread->flags & 1 ? 0 : cell_einval;
+        active->lv2->threads[slot].flags &= ~UINT64_C(1);
+        break;
+    }
     case 52:
+        for (auto &worker : active->workers)
+            if (worker.id && worker.exited && !joinable(worker.id))
+                reclaim_worker(worker);
         ctx->gpr[3] = lv2_boot_create_ppu_thread(active->lv2, active->memory, &ctx->gpr[3]);
         if (ctx->gpr[3])
             std::printf("LV2 52 failed at 0x%08" PRIx64 ": 0x%08" PRIx64 "\n",
@@ -740,14 +790,33 @@ extern "C" void lv2_syscall(ppu_context *ctx)
         ctx->gpr[3] = number == 116 ? woken : 0;
         break;
     }
-    case 129:
-        if (!find_event_queue(object)) {
-            ctx->gpr[3] = UINT32_C(0x80010005);
+    case 83:
+    case 91:
+    case 96:
+    case 101:
+    case 106:
+    case 112:
+        ctx->gpr[3] = has_waiters(object) ? cell_ebusy
+            : lv2_boot_call(active->lv2, active->memory, ctx->cia, number, &ctx->gpr[3]);
+        break;
+    case 129: { /* sys_event_queue_destroy, by force when the second argument is 1 */
+        std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> waiters;
+        const auto end = waiters_for(WaitKind::event_queue, object, true, waiters);
+        if (find_event_queue(object) && end != waiters.begin() && ctx->gpr[4] != 1) {
+            ctx->gpr[3] = cell_ebusy;
             break;
         }
+        ctx->gpr[3] = lv2_boot_call(active->lv2, active->memory, ctx->cia, number, &ctx->gpr[3]);
+        if (ctx->gpr[3])
+            break;
+        for (auto it = waiters.begin(); it != end; ++it) {
+            (*it)->queue_destroyed = true;
+            (*it)->waiting = WaitKind::none;
+        }
+        active->changed.notify_all();
         active->event_queues.erase(object);
-        ctx->gpr[3] = 0;
         break;
+    }
     case 130:
         ctx->gpr[3] = receive_event_queue(ctx, object, ctx->gpr[5]);
         break;
@@ -1433,6 +1502,7 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
         std::fputs("Cannot use the supplied guest filesystem directories\n", stderr);
         return false;
     }
+    lv2->disk_sectors = state.fs.disk_size() / 512;
     if (const char *display = std::getenv("PS3_VSH_DISPLAY"); display && !state.av.set_display(display)) {
         std::fputs("PS3_VSH_DISPLAY must be 1080p, 1080i, 720p, or 480p\n", stderr);
         return false;
