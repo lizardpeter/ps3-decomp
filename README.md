@@ -49,9 +49,9 @@ python tools/build_vsh.py work/vsh.elf --sdk /path/to/ps3recomp --boot-utility-e
 ./work/vsh-aot/ps3-vsh-boot work/vsh.elf --dev-flash /path/to/dev_flash --dev-flash2 /path/to/guest-flash2 --dev-flash3 /path/to/guest-flash3 --dev-hdd0 /path/to/guest-hdd0
 ```
 
-The host maps the original PRX modules, links their imports (preserving unresolved weak imports), executes their start and stop routines, runs the software RSX renderer, and boots all the way into the live **PlayStation 3 4.93 XMB dashboard** (with all 10 `explore_category_*` modules, vertical/horizontal navigation, and submenu entry). The `--dev-flash`, `--dev-flash2`, `--dev-flash3`, and `--dev-hdd0` directories back guest filesystem operations (`/dev_flash` is read-only).
+The host maps the original PRX modules, links their imports (preserving unresolved weak imports), executes their start and stop routines, draws with Vulkan (or in software), and boots all the way into the live **PlayStation 3 4.93 XMB dashboard** (with all 10 `explore_category_*` modules, vertical/horizontal navigation, and submenu entry). The `--dev-flash`, `--dev-flash2`, `--dev-flash3`, and `--dev-hdd0` directories back guest filesystem operations (`/dev_flash` is read-only).
 
-The complete XMB needs every module pinned in `tools/vsh_lift.py`, each converted to ELF and passed with its own `--prx-elf`. Lifting all 94 needs more than 8 GB of memory (16 GB of RAM or swap is enough). Pass `--cpu x86-64-v3` when the machine that will run the build has AVX2: the software renderer is much faster with it.
+The complete XMB needs every module pinned in `tools/vsh_lift.py`, each converted to ELF and passed with its own `--prx-elf`. Lifting all 94 needs more than 8 GB of memory (16 GB of RAM or swap is enough). Pass `--cpu x86-64-v3` when the machine that will run the build has AVX2: the software renderer and the SPUs are much faster with it.
 
 ### Display output and first boot
 
@@ -69,16 +69,34 @@ A new guest flash then shows Sony's Initial Setup at 1920x1080, followed by the 
 
 SPU threads run Sony's own SPU programs: the SPURS kernel, the wave, the boot animation, JPEG decoding, and UI surfaces. `src/spu_core.cpp` interprets the instruction set, and `src/vsh_spu.cpp` provides DMA, atomics, events, and the LV2 thread group calls. Each SPU thread has its own host thread. PPU code runs under one execution lock, and SPU conditional stores take the same lock.
 
+### Graphics
+
+`src/vsh_rsx.cpp` reads the RSX command stream into a register file. Two renderers draw from it:
+
+- **Vulkan** (`src/rsx_vulkan.cpp`) is the default. It needs a Vulkan 1.3 driver and loads it at run time. `src/rsx_spirv.cpp` translates VSH's own vertex and fragment programs to SPIR-V. VSH patches constants into its shader code, so those become uniforms, and each program is translated once. Render targets stay in GPU images. They are copied back to guest memory when a 2D copy, a vertex fetch, or an incompatible texture needs them: VSH reads small results back this way each frame, and the wave depends on one. Code that reads a render target directly with the CPU would see old data.
+- **Software** (in `src/vsh_rsx.cpp`) is the reference, and takes over when Vulkan is not available. `PS3_VSH_RENDERER=software` selects it.
+
+`tools/build_vsh.py` includes Vulkan when it finds the headers: on Linux from `libvulkan-dev`, elsewhere from the Vulkan SDK (`VULKAN_SDK`) or `--vulkan-headers DIR`. For a window on Windows, pass `--sdl2 DIR` with the `x86_64-w64-mingw32` folder of SDL's mingw development package.
+
+To compare the renderers, record a frame with `PS3_VSH_RSX_CAPTURE=<N>` (this writes `work/capture-<N>.rsxcap`) and play it back:
+
+```sh
+work/rsx-replay --compare work/capture-300.rsxcap        # the whole frame
+work/rsx-replay --compare-draws work/capture-300.rsxcap  # each draw by itself
+```
+
+On the captured XMB screens, the frames differ by at most 6 of 255 steps, with 0.003% of channels more than 2 steps apart. Captures hold firmware data, so keep them in `work/`.
+
 ### Known limits
 
-There is no sound: the audio SPU group is created but nothing consumes its output. Rendering is on the CPU, so 1080p runs at about 1 frame per second on two CPU cores.
+There is no sound (the audio SPU group is created, but nothing consumes its output) and no network. Speed on a real GPU has not been measured yet: development so far used a CPU Vulkan driver, which runs the XMB at about 3 frames per second at 1080p on two cores, against about 1 with the software renderer. The SPU interpreter and the lock that lets one PPU thread run at a time are the likely next limits.
 
 ### Interactive live window (SDL2) & runtime flags
 
 If `libsdl2-dev` is installed (`pkg-config sdl2`), `tools/build_vsh.py` automatically compiles with `-DPS3_VSH_SDL2` and links SDL2. Run with `PS3_VSH_WINDOW=1` to open a live interactive XMB window with keyboard and USB/Bluetooth DualShock 3/4/5 gamepad support:
 
 ```sh
-PS3_VSH_WINDOW=1 PS3_VSH_FAST_RENDER=1 ./work/vsh-aot/ps3-vsh-boot work/vsh.elf \
+PS3_VSH_WINDOW=1 ./work/vsh-aot/ps3-vsh-boot work/vsh.elf \
   --dev-flash work/dev_flash/dev_flash --dev-flash2 work/flash2 \
   --dev-flash3 work/flash3 --dev-hdd0 work/hdd0
 ```
@@ -92,14 +110,17 @@ Default keyboard bindings in `PS3_VSH_WINDOW=1` mode:
 - **P**: Start, **Tab**: Select, **Home / F1**: PS Button
 
 Useful headless / debugging environment variables:
-- `PS3_VSH_FAST_RENDER=1` — skips offscreen intermediate RSX passes during boot for faster frame times.
+- `PS3_VSH_RENDERER=software` — draw on the CPU instead of with Vulkan.
+- `PS3_VSH_FAST_RENDER=1` — with `PS3_VSH_DUMP_FROM_FRAME`, draws nothing before that frame.
 - `PS3_VSH_EXIT_AFTER_FRAME=<N>` — exit cleanly after `<N>` RSX flips.
 - `PS3_VSH_DUMP_FROM_FRAME=<N>` — dump PPM screenshots (`work/rsx_frame_<N>.ppm`) starting at frame `<N>` (every 10 frames).
 - `PS3_VSH_INPUT="160:up,180:cross"` — scripted DualShock 3 button presses at specific frame numbers.
 - `PS3_VSH_RSX_TRACE=<N>` — describe every draw of frame `<N>`.
+- `PS3_VSH_RSX_CAPTURE=<N>` — record frame `<N>` for `tests/rsx_replay.cpp`.
+- `PS3_VSH_VULKAN_VALIDATE=1` — run with the Vulkan validation layer. `PS3_VSH_VULKAN_TRACE=1` logs copies back to guest memory, and `PS3_VSH_SPIRV_DUMP=<DIR>` keeps the translated shaders.
 - `PS3_VSH_SPU_TRACE=1` — log SPU thread exits and interrupt mailbox calls.
 
-`tests/rsx_test.cpp` checks the software renderer on hand-assembled programs. `tests/spu_test.cpp` checks the SPUs, including atomics between two threads. The first comment of each has the build command.
+`tests/rsx_test.cpp` checks the renderers on hand-assembled programs, and with `--vulkan` runs every shader instruction with random operands on both. `tests/spu_test.cpp` checks the SPUs, including atomics between two threads. The first comment of each has the build command.
 
 ## Prepare the original XMB modules
 

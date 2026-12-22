@@ -1,4 +1,5 @@
 #include "vsh_rsx.h"
+#include "rsx_registers.h"
 
 #include <algorithm>
 #include <bit>
@@ -8,73 +9,17 @@
 #include <cstdlib>
 #include <cstring>
 
+using namespace rsx::registers;
 using rsx::Lanes;
+using rsx::be16;
+using rsx::be32;
+using rsx::ColorFormat;
+using rsx::channel_mask;
+using rsx::color_format;
+using rsx::put16;
+using rsx::put32;
 
 namespace {
-
-/* NV4097 methods. */
-enum : uint32_t {
-    dma_color_b = 0x18c, dma_color_a = 0x194, dma_zeta = 0x198, dma_color_c = 0x1b4, dma_color_d = 0x1b8,
-    clip_horizontal = 0x200, clip_vertical = 0x204, surface_format = 0x208, pitch_a = 0x20c,
-    offset_a = 0x210, offset_zeta = 0x214, offset_b = 0x218, pitch_b = 0x21c, color_target = 0x220,
-    pitch_zeta = 0x22c, pitch_c = 0x280, pitch_d = 0x284, offset_c = 0x288, offset_d = 0x28c,
-    window_offset = 0x2b8, alpha_test_enable = 0x304, alpha_func = 0x308, alpha_ref = 0x30c,
-    blend_enable = 0x310, blend_sfactor = 0x314, blend_dfactor = 0x318, blend_color = 0x31c,
-    blend_equation = 0x320, color_mask = 0x324, stencil_enable = 0x328, stencil_write_mask = 0x32c,
-    stencil_func = 0x330, stencil_ref = 0x334, stencil_mask = 0x338, stencil_fail = 0x33c,
-    stencil_zfail = 0x340, stencil_zpass = 0x344, two_sided_stencil = 0x348,
-    back_stencil_write_mask = 0x34c, blend_enable_mrt = 0x36c, color_mask_mrt = 0x370,
-    shade_mode = 0x368, line_width = 0x3b8, scissor_horizontal = 0x8c0, scissor_vertical = 0x8c4,
-    shader_program = 0x8e4, viewport_horizontal = 0xa00, viewport_vertical = 0xa04,
-    viewport_offset = 0xa20, viewport_scale = 0xa30, depth_func = 0xa6c, depth_write = 0xa70,
-    depth_test = 0xa74, texcoord_control = 0xb40, transform_program = 0xb80, two_side_light = 0x142c,
-    array_offset = 0x1680, base_offset = 0x1738, base_index = 0x173c, array_format = 0x1740,
-    begin_end = 0x1808, element16 = 0x180c, element32 = 0x1810, draw_arrays = 0x1814,
-    inline_array = 0x1818, index_address = 0x181c, index_dma = 0x1820, draw_index_array = 0x1824,
-    cull_face = 0x1830, front_face = 0x1834, cull_enable = 0x183c, texture_control3 = 0x1840,
-    data2f = 0x1880, data4ub = 0x1940, texture_base = 0x1a00, data4f = 0x1c00, shader_control = 0x1d60,
-    shader_window = 0x1d88, clear_depth = 0x1d8c, clear_color = 0x1d90, clear_surface = 0x1d94,
-    clear_rect_horizontal = 0x1d98, clear_rect_vertical = 0x1d9c, restart_enable = 0x1dac,
-    restart_index = 0x1db0, program_load = 0x1e9c, program_start = 0x1ea0, point_size = 0x1ee0,
-    constant_load = 0x1efc, transform_constant = 0x1f00, shader_packer = 0x1fec, branch_bits = 0x1ff8,
-};
-
-/* 2D classes on the subchannels libgcm binds. */
-enum : uint32_t {
-    copy_source_dma = 0x2184, copy_target_dma = 0x2188, copy_source = 0x230c, copy_target = 0x2310,
-    copy_source_pitch = 0x2314, copy_target_pitch = 0x2318, copy_length = 0x231c, copy_lines = 0x2320,
-    copy_format = 0x2324, copy_notify = 0x2328,
-    surface2d_target_dma = 0x6188, surface2d_format = 0x6300, surface2d_pitch = 0x6304,
-    surface2d_target = 0x630c,
-    swizzle2d_dma = 0x8184, swizzle2d_format = 0x8300, swizzle2d_offset = 0x8304,
-    cpu_image_point = 0xa304, cpu_image_out = 0xa308, cpu_image_in = 0xa30c, cpu_image_color = 0xa400,
-    scaled_dma = 0xc184, scaled_surface = 0xc198, scaled_format = 0xc300, scaled_clip_point = 0xc308,
-    scaled_clip_size = 0xc30c, scaled_out_point = 0xc310, scaled_out_size = 0xc314, scaled_dsdx = 0xc318,
-    scaled_dtdy = 0xc31c, scaled_in_size = 0xc400, scaled_in_format = 0xc404, scaled_offset = 0xc408,
-    scaled_in = 0xc40c,
-};
-constexpr uint32_t context_swizzle2d = 0x31337a73;
-
-inline uint32_t be32(const uint8_t *p)
-{
-    uint32_t v;
-    std::memcpy(&v, p, 4);
-    return __builtin_bswap32(v);
-}
-
-inline void put32(uint8_t *p, uint32_t v)
-{
-    v = __builtin_bswap32(v);
-    std::memcpy(p, &v, 4);
-}
-
-inline uint16_t be16(const uint8_t *p) { return static_cast<uint16_t>(p[0] << 8 | p[1]); }
-
-inline void put16(uint8_t *p, uint32_t v)
-{
-    p[0] = static_cast<uint8_t>(v >> 8);
-    p[1] = static_cast<uint8_t>(v);
-}
 
 /* Low three bits of a GL comparison: 1 less, 2 equal, 4 greater. */
 template <typename T>
@@ -112,30 +57,6 @@ uint32_t trace_frame()
         return text ? static_cast<uint32_t>(std::atoi(text)) : 0u;
     }();
     return frame;
-}
-
-struct ColorFormat {
-    enum Layout : uint8_t { none, argb8, abgr8, rgb565, xrgb1555, b8, g8b8, half4, float4, float1 } layout;
-    uint8_t bytes;
-    bool opaque; /* alpha is not stored and reads as one */
-};
-
-ColorFormat color_format(uint32_t code)
-{
-    switch (code & 31) {
-    case 1: case 2: return {ColorFormat::xrgb1555, 2, true};
-    case 3: return {ColorFormat::rgb565, 2, true};
-    case 4: case 5: return {ColorFormat::argb8, 4, true};
-    case 8: return {ColorFormat::argb8, 4, false};
-    case 9: return {ColorFormat::b8, 1, true};
-    case 10: return {ColorFormat::g8b8, 2, true};
-    case 11: return {ColorFormat::half4, 8, false};
-    case 12: return {ColorFormat::float4, 16, false};
-    case 13: return {ColorFormat::float1, 4, true};
-    case 14: case 15: return {ColorFormat::abgr8, 4, true};
-    case 16: return {ColorFormat::abgr8, 4, false};
-    default: return {ColorFormat::none, 0, false};
-    }
 }
 
 void read_color(ColorFormat format, const uint8_t *p, float out[4])
@@ -232,11 +153,6 @@ void write_color(ColorFormat format, uint8_t *p, const float in[4], uint32_t mas
     }
 }
 
-uint32_t channel_mask(uint32_t packed)
-{
-    return (packed >> 16 & 1) | (packed >> 8 & 1) << 1 | (packed & 1) << 2 | (packed >> 24 & 1) << 3;
-}
-
 uint32_t stencil_result(uint32_t operation, uint32_t value, uint32_t ref)
 {
     switch (operation) {
@@ -300,9 +216,6 @@ const SampleLayout &sample_layout(uint32_t format)
     default: return single_sample;
     }
 }
-
-/* Where each fragment input comes from in the vertex outputs. */
-constexpr int input_outputs[rsx::input_count] = {0, 1, 2, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 6, 0};
 
 }
 
@@ -429,22 +342,7 @@ void VshRsx::parallel_rows(int top, int bottom, size_t cost, const std::function
     job_ = nullptr;
 }
 
-float VshRsx::regf(uint32_t m) const { return std::bit_cast<float>(reg(m)); }
-
 bool VshRsx::rendering() const { return frame_wanted(frame_index); }
-
-/* location: 0 local memory, 1 main memory through the I/O map. */
-uint32_t VshRsx::resolve(uint32_t location, uint32_t offset) const
-{
-    if (!location)
-        return UINT32_C(0xc0000000) + offset;
-    for (size_t i = 0; i < lv2_->rsx_iomap_count; ++i) {
-        const auto &map = lv2_->rsx_iomap[i];
-        if (offset >= map.io && offset - map.io < map.size)
-            return map.ea + (offset - map.io);
-    }
-    return 0;
-}
 
 bool VshRsx::bind_surface(Surface &s) const
 {
@@ -502,6 +400,11 @@ bool VshRsx::bind_surface(Surface &s) const
 
 void VshRsx::clear(uint32_t mask)
 {
+    if (vulkan_) {
+        if (rendering())
+            vulkan_->clear(*this, mask);
+        return;
+    }
     Surface s;
     if (!rendering() || !bind_surface(s))
         return;
@@ -537,91 +440,6 @@ void VshRsx::clear(uint32_t mask)
     textures_.written();
 }
 
-namespace {
-
-/* Component types of vertex attribute arrays. */
-uint32_t component_size(uint32_t type)
-{
-    switch (type) {
-    case 2: return 4;
-    case 1: case 3: case 5: return 2;
-    case 6: return 4; /* one packed word holds three components */
-    default: return 1;
-    }
-}
-
-void decode_attribute(uint32_t type, uint32_t count, const uint8_t *p, float out[4])
-{
-    if (type == 6) {
-        const uint32_t v = be32(p);
-        out[0] = static_cast<float>(static_cast<int32_t>(v << 21) >> 21) / 1023;
-        out[1] = static_cast<float>(static_cast<int32_t>(v << 10) >> 21) / 1023;
-        out[2] = static_cast<float>(static_cast<int32_t>(v) >> 22) / 511;
-        out[3] = 1;
-        return;
-    }
-    for (uint32_t c = 0; c < count && c < 4; ++c) {
-        switch (type) {
-        case 1: out[c] = std::max(static_cast<float>(static_cast<int16_t>(be16(p + c * 2))) / 32767, -1.0f); break;
-        case 2: out[c] = std::bit_cast<float>(be32(p + c * 4)); break;
-        case 3: out[c] = rsx::half_to_float(be16(p + c * 2)); break;
-        case 4: out[c] = static_cast<float>(p[c]) / 255; break;
-        case 5: out[c] = static_cast<int16_t>(be16(p + c * 2)); break;
-        case 7: out[c] = p[c]; break;
-        default: break;
-        }
-    }
-}
-
-}
-
-void VshRsx::fetch_attribute(int index, uint32_t vertex, float out[4]) const
-{
-    const uint32_t format = reg(array_format + static_cast<uint32_t>(index) * 4);
-    const uint32_t count = format >> 4 & 15;
-    if (!count) {
-        std::copy_n(immediate_[index], 4, out);
-        return;
-    }
-    out[0] = out[1] = out[2] = 0;
-    out[3] = 1;
-    const uint32_t type = format & 15, stride = format >> 8 & 255, frequency = format >> 16;
-    const uint32_t array = reg(array_offset + static_cast<uint32_t>(index) * 4);
-    const uint32_t base = resolve(array >> 31, (array & 0x7fffffff) + reg(base_offset));
-    if (frequency > 1)
-        vertex /= frequency;
-    const size_t size = type == 6 ? 4 : count * component_size(type);
-    const uint8_t *p = base ? guest_span(mem_, static_cast<uint64_t>(base) + static_cast<uint64_t>(vertex) * stride,
-                                         size, false) : nullptr;
-    if (p)
-        decode_attribute(type, count, p, out);
-}
-
-void VshRsx::fetch_inline(uint32_t vertex, float in[16][4]) const
-{
-    size_t stride = 0, offsets[16];
-    for (uint32_t i = 0; i < 16; ++i) {
-        const uint32_t format = reg(array_format + i * 4), count = format >> 4 & 15;
-        offsets[i] = stride;
-        if (count)
-            stride += (((format & 15) == 6 ? 4 : count * component_size(format & 15)) + 3) & ~size_t{3};
-    }
-    for (uint32_t i = 0; i < 16; ++i) {
-        const uint32_t format = reg(array_format + i * 4), count = format >> 4 & 15;
-        if (!count) {
-            std::copy_n(immediate_[i], 4, in[i]);
-            continue;
-        }
-        in[i][0] = in[i][1] = in[i][2] = 0;
-        in[i][3] = 1;
-        uint8_t raw[16]{};
-        const size_t at = (vertex * stride + offsets[i]) / 4;
-        for (size_t w = 0; w < 4 && at + w < inline_data_.size(); ++w)
-            put32(raw + w * 4, inline_data_[at + w]);
-        decode_attribute(format & 15, count, raw, in[i]);
-    }
-}
-
 void VshRsx::end_primitive()
 {
     const uint32_t primitive = reg(begin_end);
@@ -632,6 +450,14 @@ void VshRsx::end_primitive()
     if (!primitive || (elements.empty() && words.empty()))
         return;
     ++draws_;
+    if (vulkan_) {
+        if (rendering()) {
+            inline_data_.swap(words);
+            vulkan_->draw(*this, elements);
+            inline_data_.clear();
+        }
+        return;
+    }
     Draw draw{};
     if (!rendering() || !bind_surface(draw.surface))
         return;
@@ -702,12 +528,7 @@ void VshRsx::end_primitive()
         return static_cast<uint32_t>(vertices.size() - 1);
     };
     if (!words.empty()) {
-        size_t stride = 0;
-        for (uint32_t i = 0; i < 16; ++i) {
-            const uint32_t format = reg(array_format + i * 4), count = format >> 4 & 15;
-            if (count)
-                stride += (((format & 15) == 6 ? 4 : count * component_size(format & 15)) + 3) & ~size_t{3};
-        }
+        const size_t stride = inline_stride();
         inline_data_.swap(words);
         for (uint32_t i = 0; stride && i < inline_data_.size() * 4 / stride; ++i)
             order.push_back(shade(i, true));
@@ -761,41 +582,15 @@ void VshRsx::end_primitive()
         const size_t end = static_cast<size_t>(std::find(order.begin() + static_cast<ptrdiff_t>(start), order.end(), cut)
                                                - order.begin());
         const uint32_t *v = order.data() + start;
-        const size_t count = end - start;
-        switch (primitive) {
-        case 1:
-            for (size_t i = 0; i < count; ++i) {
+        rsx::each_primitive(primitive, end - start,
+            [&](size_t a, size_t b, size_t c) { triangle(v[a], v[b], v[c]); },
+            [&](size_t a, size_t b) { line(v[a], v[b]); },
+            [&](size_t i) {
                 const Vertex &p = vertices[v[i]];
                 const float half = regf(point_size) / 2;
                 quad(offset_vertex(p, -half, -half), offset_vertex(p, half, -half),
                      offset_vertex(p, half, half), offset_vertex(p, -half, half));
-            }
-            break;
-        case 2: for (size_t i = 0; i + 1 < count; i += 2) line(v[i], v[i + 1]); break;
-        case 3: case 4:
-            for (size_t i = 0; i + 1 < count; ++i) line(v[i], v[i + 1]);
-            if (primitive == 3 && count > 2) line(v[count - 1], v[0]);
-            break;
-        case 5: for (size_t i = 0; i + 2 < count; i += 3) triangle(v[i], v[i + 1], v[i + 2]); break;
-        case 6:
-            for (size_t i = 0; i + 2 < count; ++i)
-                i & 1 ? triangle(v[i + 1], v[i], v[i + 2]) : triangle(v[i], v[i + 1], v[i + 2]);
-            break;
-        case 7: case 10: for (size_t i = 1; i + 1 < count; ++i) triangle(v[0], v[i], v[i + 1]); break;
-        case 8:
-            for (size_t i = 0; i + 3 < count; i += 4) {
-                triangle(v[i], v[i + 1], v[i + 2]);
-                triangle(v[i], v[i + 2], v[i + 3]);
-            }
-            break;
-        case 9:
-            for (size_t i = 0; i + 3 < count; i += 2) {
-                triangle(v[i], v[i + 1], v[i + 3]);
-                triangle(v[i], v[i + 3], v[i + 2]);
-            }
-            break;
-        default: break;
-        }
+            });
         start = end + 1;
     }
     if (draw.triangles.empty())
@@ -944,7 +739,7 @@ void VshRsx::setup_triangle(Draw &draw, const Vertex &a, const Vertex &b, const 
         if (!draw.interpolated[i])
             continue;
         const bool is_color = i == rsx::input_color0 || i == rsx::input_color1;
-        const int from = input_outputs[i] + (is_color && back_colors ? 2 : 0);
+        const int from = rsx::input_outputs[i] + (is_color && back_colors ? 2 : 0);
         for (int k = 0; k < 4; ++k) {
             if (flat && is_color) /* the last vertex provokes */
                 plane(c.out[from][k] * sw[0], c.out[from][k] * sw[1], c.out[from][k] * sw[2], t.attribute[i][k]);
@@ -1225,6 +1020,25 @@ void VshRsx::write_fragment(const Draw &draw, int x, int y, uint32_t samples, co
     }
 }
 
+bool VshRsx::use_vulkan(const rsx::VulkanWindow *window)
+{
+    vulkan_ = rsx::VulkanRenderer::create(window);
+    return vulkan_ != nullptr;
+}
+
+void VshRsx::before_access(uint64_t address, uint64_t size)
+{
+    if (vulkan_ && size)
+        vulkan_->before_access(mem_, static_cast<uint32_t>(address), size);
+}
+
+void VshRsx::after_write(uint64_t address, uint64_t size)
+{
+    textures_.written();
+    if (vulkan_ && size)
+        vulkan_->after_write(mem_, static_cast<uint32_t>(address), size);
+}
+
 /* NV0039: copy a rectangle of bytes. */
 void VshRsx::copy_buffer()
 {
@@ -1236,6 +1050,17 @@ void VshRsx::copy_buffer()
     const uint32_t to = resolve(reg(copy_target_dma) & 1, reg(copy_target));
     if (!from || !to || !length)
         return;
+    if (!lines)
+        return;
+    const auto range = [&](uint32_t start, int32_t pitch, uint32_t step) {
+        const int64_t last = static_cast<int64_t>(lines - 1) * pitch;
+        return std::pair(static_cast<uint64_t>(start + std::min<int64_t>(last, 0)),
+                         static_cast<uint64_t>(std::abs(last)) + (length - 1) * static_cast<uint64_t>(step) + 1);
+    };
+    const auto [in_start, in_size] = range(from, in_pitch, in_step);
+    const auto [out_start, out_size] = range(to, out_pitch, out_step);
+    before_access(in_start, in_size);
+    before_access(out_start, out_size);
     std::vector<uint8_t> line(length);
     for (uint32_t y = 0; y < lines; ++y) {
         const uint8_t *in = guest_span(mem_, from + static_cast<int64_t>(y) * in_pitch,
@@ -1247,7 +1072,7 @@ void VshRsx::copy_buffer()
         for (uint32_t x = 0; x < length; ++x) line[x] = in[x * in_step];
         for (uint32_t x = 0; x < length; ++x) out[x * out_step] = line[x];
     }
-    textures_.written();
+    after_write(out_start, out_size);
 }
 
 /* NV308A: pixels written straight into a 2D surface. libgcm patches fragment constants this way.
@@ -1266,6 +1091,7 @@ void VshRsx::image_from_cpu(uint32_t index, uint32_t value)
         return;
     const uint64_t line = static_cast<uint64_t>(address)
         + static_cast<uint64_t>((point >> 16) + row) * (reg(surface2d_pitch) >> 16) + (point & 0xffff) * bytes;
+    before_access(line + first * bytes, 4);
     for (uint32_t i = 0; i < per_word; ++i) {
         const uint32_t column = first + i;
         if (column >= std::min(out & 0xffff, in & 0xffff))
@@ -1274,8 +1100,7 @@ void VshRsx::image_from_cpu(uint32_t index, uint32_t value)
         for (uint32_t b = 0; p && b < bytes; ++b)
             p[b] = static_cast<uint8_t>(value >> (24 - (i * bytes + b) * 8));
     }
-    if (!index)
-        textures_.written();
+    after_write(line + first * bytes, 4);
 }
 
 /* NV3089: scaled copy from memory to a pitched or swizzled 2D surface. */
@@ -1310,6 +1135,11 @@ void VshRsx::scaled_image()
         y = std::clamp<int64_t>(y, 0, in_height - 1);
         return guest_span(mem_, from + static_cast<uint64_t>(y) * in_pitch + static_cast<uint64_t>(x) * in_bytes, in_bytes, false);
     };
+    const uint64_t written = swizzle ? (uint64_t{1} << std::min(log_w + log_h, 24u)) * out_bytes
+                                     : static_cast<uint64_t>(std::max(y1, 0)) * out_pitch;
+    /* VSH copies small results this way and reads them with the CPU, so they have to reach guest memory. */
+    before_access(from, static_cast<uint64_t>(in_height) * in_pitch);
+    before_access(to, written);
     for (int y = std::max(y0, 0); y < y1; ++y)
         for (int x = std::max(x0, 0); x < x1; ++x) {
             int64_t u = origin_x + (x - left) * step_x, v = origin_y + (y - top) * step_y;
@@ -1356,7 +1186,7 @@ void VshRsx::scaled_image()
             else if (out_bytes == 2) put16(p, value);
             else *p = static_cast<uint8_t>(value);
         }
-    textures_.written();
+    after_write(to, written);
 }
 
 void VshRsx::method(guest_image *mem, const lv2_boot *lv2, uint32_t m, uint32_t arg)
@@ -1365,6 +1195,15 @@ void VshRsx::method(guest_image *mem, const lv2_boot *lv2, uint32_t m, uint32_t 
     lv2_ = lv2;
     if (m >= sizeof regs_)
         return;
+    if (capture_)
+        capture_->before(*this, m, arg);
+    run_method(m, arg);
+    if (capture_)
+        capture_->after(*this, m, arg);
+}
+
+void VshRsx::run_method(uint32_t m, uint32_t arg)
+{
     if (m == begin_end && !arg)
         end_primitive(); /* needs the primitive type that is about to be overwritten */
     regs_[m / 4] = arg;
@@ -1413,7 +1252,7 @@ void VshRsx::method(guest_image *mem, const lv2_boot *lv2, uint32_t m, uint32_t 
         const bool wide = !(reg(index_dma) >> 4 & 1);
         const uint32_t size = wide ? 4 : 2, count = (arg >> 24) + 1;
         const uint32_t base = resolve(reg(index_dma) & 1, reg(index_address));
-        const uint8_t *p = base ? guest_span(mem, static_cast<uint64_t>(base) + static_cast<uint64_t>(arg & 0xffffff) * size,
+        const uint8_t *p = base ? guest_span(mem_, static_cast<uint64_t>(base) + static_cast<uint64_t>(arg & 0xffffff) * size,
                                              static_cast<size_t>(count) * size, false) : nullptr;
         for (uint32_t i = 0; p && i < count; ++i)
             elements_.push_back(wide ? be32(p + i * 4) : be16(p + i * 2));
@@ -1436,27 +1275,58 @@ void VshRsx::method(guest_image *mem, const lv2_boot *lv2, uint32_t m, uint32_t 
     }
 }
 
+void VshRsx::load(const rsx::Capture::Header &header)
+{
+    std::memcpy(regs_, header.regs, sizeof regs_);
+    vertex_ = header.vertex;
+    std::memcpy(immediate_, header.immediate, sizeof immediate_);
+    program_load_ = header.program_load;
+    constant_load_ = header.constant_load;
+    constant_words_ = header.constant_words;
+}
+
 void VshRsx::on_flip(guest_image *mem, const lv2_boot *lv2, uint32_t buffer)
 {
+    /* PS3_VSH_RSX_CAPTURE=N records frame N. */
+    static const char *wanted = std::getenv("PS3_VSH_RSX_CAPTURE");
+    if (capture_) {
+        capture_->end(buffer);
+        capture_.reset();
+    } else if (wanted && frame_index + 2 == static_cast<uint32_t>(std::atoi(wanted)) && mem_) {
+        char path[64];
+        std::snprintf(path, sizeof path, "work/capture-%s.rsxcap", wanted);
+        const uint32_t load[3] = {program_load_, constant_load_, constant_words_};
+        capture_ = rsx::Capture::open(path, *this, load);
+        std::printf("[RSX] Capturing frame %s to %s\n", wanted, path);
+    }
     ++frame_index;
     const uint32_t draws = draws_;
     draws_ = 0;
     textures_.begin_frame();
-    buffer &= 7;
+    /* VSH names the buffer by its offset in local memory, libgcm by its index. */
+    const uint32_t *const offsets = lv2->rsx_display_offset;
+    const uint32_t *const named = buffer ? std::find(offsets, offsets + 8, buffer) : offsets + 8;
+    buffer = named != offsets + 8 ? static_cast<uint32_t>(named - offsets) : buffer & 7;
     if (!lv2->rsx_display_w || !lv2->rsx_display_h || !frame_wanted(frame_index - 1))
         return;
     fb_w = std::min(lv2->rsx_display_w, MAX_FB_W);
     fb_h = std::min(lv2->rsx_display_h, MAX_FB_H);
     const uint32_t pitch = lv2->rsx_display_pitch[buffer] ? lv2->rsx_display_pitch[buffer] : fb_w * 4;
-    const uint8_t *data = guest_span(mem, UINT64_C(0xc0000000) + lv2->rsx_display_offset[buffer],
-                                     static_cast<size_t>(fb_h - 1) * pitch + fb_w * 4, false);
-    if (!data)
-        return;
-    for (uint32_t y = 0; y < fb_h; ++y)
-        for (uint32_t x = 0; x < fb_w; ++x)
-            fb[y * fb_w + x] = be32(data + static_cast<size_t>(y) * pitch + x * 4) | 0xff000000;
-
     static const char *from = std::getenv("PS3_VSH_DUMP_FROM_FRAME");
+    const uint32_t address = UINT32_C(0xc0000000) + lv2->rsx_display_offset[buffer];
+    if (vulkan_) {
+        mem_ = mem;
+        lv2_ = lv2;
+        vulkan_->flip(*this, address, pitch, fb_w, fb_h, wants_pixels || from ? fb.data() : nullptr);
+    } else {
+        const uint8_t *data = guest_span(mem, address, static_cast<size_t>(fb_h - 1) * pitch + fb_w * 4, false);
+        if (!data)
+            return;
+        for (uint32_t y = 0; y < fb_h; ++y)
+            for (uint32_t x = 0; x < fb_w; ++x)
+                fb[y * fb_w + x] = be32(data + static_cast<size_t>(y) * pitch + x * 4) | 0xff000000;
+    }
+
     static const char *stop = std::getenv("PS3_VSH_EXIT_AFTER_FRAME");
     if (from && draws && frame_index >= static_cast<uint32_t>(std::atoi(from)) && frame_index % 10 == 0) {
         char path[64];

@@ -3,6 +3,10 @@
 
 #include <cstdint>
 
+namespace rsx {
+struct VulkanWindow;
+}
+
 class VshDisplay {
 public:
     VshDisplay() = default;
@@ -11,11 +15,17 @@ public:
     VshDisplay(const VshDisplay &) = delete;
     VshDisplay &operator=(const VshDisplay &) = delete;
 
-    /* Initialize a live window when PS3_VSH_WINDOW=1 and compiled with PS3_VSH_SDL2. */
-    bool init(uint32_t width, uint32_t height);
+    /* Initialize a live window when PS3_VSH_WINDOW=1 and compiled with PS3_VSH_SDL2.
+       With vulkan set, the window waits for a Vulkan renderer and present() must not be called
+       unless use_software() was. */
+    bool init(uint32_t width, uint32_t height, bool vulkan = false);
+    /* What a Vulkan renderer needs to draw into the window. Returns false without a Vulkan window. */
+    bool vulkan_window(rsx::VulkanWindow &window) const;
+    /* Give up on Vulkan and prepare for present(). */
+    bool use_software();
     bool active() const { return active_; }
 
-    /* Present a 720x480 ARGB8888 framebuffer to the window. */
+    /* Present an ARGB8888 framebuffer to the window. */
     void present(const uint32_t *argb, uint32_t width, uint32_t height);
 
     /* Poll window events and OR live keyboard/gamepad state into DualShock 3 button masks.
@@ -23,6 +33,8 @@ public:
     bool poll_input(uint16_t &btn0, uint16_t &btn2, uint16_t &btn3);
 
 private:
+    bool create_window(uint32_t flags);
+
     bool active_{};
     uint32_t tex_w_{};
     uint32_t tex_h_{};

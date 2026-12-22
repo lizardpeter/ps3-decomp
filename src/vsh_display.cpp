@@ -2,9 +2,13 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+
+#include "rsx_vulkan.h"
 
 #ifdef PS3_VSH_SDL2
 #include <SDL.h>
+#include <SDL_vulkan.h>
 #endif
 
 VshDisplay::~VshDisplay()
@@ -23,7 +27,88 @@ VshDisplay::~VshDisplay()
 #endif
 }
 
-bool VshDisplay::init(uint32_t width, uint32_t height)
+bool VshDisplay::create_window(uint32_t flags)
+{
+#ifdef PS3_VSH_SDL2
+    const int win_w = tex_w_ <= 720 ? static_cast<int>(tex_w_ * 2) : 1280;
+    const int win_h = tex_h_ <= 480 ? static_cast<int>(tex_h_ * 2) : 720;
+    window_ = SDL_CreateWindow("PlayStation 3 4.93 XMB (ps3-vsh-boot)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                               win_w, win_h, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | flags);
+    return window_ != nullptr;
+#else
+    (void)flags;
+    return false;
+#endif
+}
+
+bool VshDisplay::vulkan_window(rsx::VulkanWindow &window) const
+{
+#ifdef PS3_VSH_SDL2
+    auto *win = static_cast<SDL_Window *>(window_);
+    if (!win || renderer_ || !(SDL_GetWindowFlags(win) & SDL_WINDOW_VULKAN))
+        return false;
+    unsigned count = 0;
+    if (!SDL_Vulkan_GetInstanceExtensions(win, &count, nullptr))
+        return false;
+    window.extensions.resize(count);
+    if (!SDL_Vulkan_GetInstanceExtensions(win, &count, window.extensions.data()))
+        return false;
+    window.get_instance_proc_addr = SDL_Vulkan_GetVkGetInstanceProcAddr();
+    window.create_surface = [win](void *instance, uint64_t &handle) {
+        VkSurfaceKHR surface{};
+        if (!SDL_Vulkan_CreateSurface(win, static_cast<VkInstance>(instance), &surface))
+            return false;
+        static_assert(sizeof surface == sizeof handle);
+        std::memcpy(&handle, &surface, sizeof handle);
+        return true;
+    };
+    window.size = [win](uint32_t &width, uint32_t &height) {
+        int w = 0, h = 0;
+        SDL_Vulkan_GetDrawableSize(win, &w, &h);
+        width = static_cast<uint32_t>(w);
+        height = static_cast<uint32_t>(h);
+    };
+    return window.get_instance_proc_addr != nullptr;
+#else
+    (void)window;
+    return false;
+#endif
+}
+
+bool VshDisplay::use_software()
+{
+#ifdef PS3_VSH_SDL2
+    if (renderer_)
+        return true;
+    /* A window made for Vulkan cannot always take another renderer. */
+    if (window_ && SDL_GetWindowFlags(static_cast<SDL_Window *>(window_)) & SDL_WINDOW_VULKAN) {
+        SDL_DestroyWindow(static_cast<SDL_Window *>(window_));
+        window_ = nullptr;
+    }
+    if (!window_ && !create_window(0)) {
+        std::fprintf(stderr, "[DISPLAY] SDL_CreateWindow failed: %s\n", SDL_GetError());
+        active_ = false;
+        return false;
+    }
+    auto *win = static_cast<SDL_Window *>(window_);
+    auto *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!ren)
+        ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+    if (!ren) {
+        std::fprintf(stderr, "[DISPLAY] SDL_CreateRenderer failed: %s\n", SDL_GetError());
+        active_ = false;
+        return false;
+    }
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+    renderer_ = ren;
+    tex_w_ = tex_h_ = 0; /* present() makes the texture */
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool VshDisplay::init(uint32_t width, uint32_t height, bool vulkan)
 {
     const char *env = std::getenv("PS3_VSH_WINDOW");
     if (!env || env[0] == '\0' || env[0] == '0')
@@ -33,36 +118,9 @@ bool VshDisplay::init(uint32_t width, uint32_t height)
         std::fprintf(stderr, "[DISPLAY] SDL_Init failed: %s\n", SDL_GetError());
         return false;
     }
-    const int win_w = (width <= 720) ? static_cast<int>(width * 2) : 1280;
-    const int win_h = (height <= 480) ? static_cast<int>(height * 2) : 720;
-    auto *win = SDL_CreateWindow(
-        "PlayStation 3 4.93 XMB (ps3-vsh-boot)",
-        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-        win_w, win_h,
-        SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
-    if (!win) {
-        std::fprintf(stderr, "[DISPLAY] SDL_CreateWindow failed: %s\n", SDL_GetError());
-        SDL_Quit();
-        return false;
-    }
-    auto *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    if (!ren)
-        ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
-    if (!ren) {
-        std::fprintf(stderr, "[DISPLAY] SDL_CreateRenderer failed: %s\n", SDL_GetError());
-        SDL_DestroyWindow(win);
-        SDL_Quit();
-        return false;
-    }
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
-    SDL_RenderSetLogicalSize(ren, static_cast<int>(width), static_cast<int>(height));
-    auto *tex = SDL_CreateTexture(
-        ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
-        static_cast<int>(width), static_cast<int>(height));
-    if (!tex) {
-        std::fprintf(stderr, "[DISPLAY] SDL_CreateTexture failed: %s\n", SDL_GetError());
-        SDL_DestroyRenderer(ren);
-        SDL_DestroyWindow(win);
+    tex_w_ = width;
+    tex_h_ = height;
+    if (!(vulkan && create_window(SDL_WINDOW_VULKAN)) && !use_software()) {
         SDL_Quit();
         return false;
     }
@@ -76,11 +134,6 @@ bool VshDisplay::init(uint32_t width, uint32_t height)
             }
         }
     }
-    window_ = win;
-    renderer_ = ren;
-    texture_ = tex;
-    tex_w_ = width;
-    tex_h_ = height;
     controller_ = pad;
     active_ = true;
     std::printf("[DISPLAY] Live SDL2 window open (%ux%u, Arrows/WASD=D-Pad, Enter/Z=Cross, Esc/X=Circle, T=Triangle, Q=Square, Home=PS)\n",
@@ -90,6 +143,7 @@ bool VshDisplay::init(uint32_t width, uint32_t height)
 #else
     (void)width;
     (void)height;
+    (void)vulkan;
     std::fprintf(stderr, "[DISPLAY] PS3_VSH_WINDOW=1 requested, but binary was built without -DPS3_VSH_SDL2\n");
     return false;
 #endif
@@ -98,7 +152,7 @@ bool VshDisplay::init(uint32_t width, uint32_t height)
 void VshDisplay::present(const uint32_t *argb, uint32_t width, uint32_t height)
 {
 #ifdef PS3_VSH_SDL2
-    if (!active_ || !argb || !width || !height)
+    if (!active_ || !renderer_ || !argb || !width || !height)
         return;
     auto *ren = static_cast<SDL_Renderer *>(renderer_);
     auto *tex = static_cast<SDL_Texture *>(texture_);

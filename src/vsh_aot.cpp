@@ -1155,8 +1155,23 @@ static void dispatch(Dispatch *state, uint32_t address)
     std::thread rsx_ticker([state]() {
         active = state;
         auto rsx = std::make_unique<VshRsx>();
+        /* PS3_VSH_RENDERER picks "vulkan" or "software". Without it, Vulkan is used where it works. */
+        const char *renderer = std::getenv("PS3_VSH_RENDERER");
+        const bool vulkan = !renderer || std::strcmp(renderer, "software") != 0;
         VshDisplay display;
-        display.init(rsx->fb_w, rsx->fb_h);
+        display.init(rsx->fb_w, rsx->fb_h, vulkan);
+        if (vulkan) {
+            rsx::VulkanWindow window;
+            const bool windowed = display.active() && display.vulkan_window(window);
+            if (windowed && rsx->use_vulkan(&window)) {
+                rsx->wants_pixels = false;
+            } else {
+                if (display.active())
+                    display.use_software();
+                if (!windowed)
+                    rsx->use_vulkan(nullptr);
+            }
+        }
         uint64_t vblank = 0;
         uint32_t flip_count = 0;
         uint32_t fifo_kicks = 0;
@@ -1368,7 +1383,7 @@ static void dispatch(Dispatch *state, uint32_t address)
                                 flipped = true;
                                 ++flip_count;
                                 rsx->on_flip(state->memory, state->lv2, method == 0xe924u ? arg : 0u);
-                                if (display.active())
+                                if (display.active() && rsx->wants_pixels)
                                     display.present(rsx->fb.data(), rsx->fb_w, rsx->fb_h);
                             } else {
                                 if (method == 0x1d94u)

@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -23,6 +24,10 @@ def main():
                         help="optimization level for lifted PPU code")
     parser.add_argument("--cpu", choices=("x86-64-v2", "x86-64-v3", "x86-64-v4"),
                         help="minimum CPU for the renderer and host code; v3 (AVX2) is much faster than the default")
+    parser.add_argument("--sdl2", type=Path, metavar="DIR",
+                        help="SDL2 for the window, as unpacked from SDL2-devel-VERSION-mingw (the x86_64-w64-mingw32 folder)")
+    parser.add_argument("--vulkan-headers", type=Path, metavar="DIR",
+                        help="folder that holds vulkan/vulkan_core.h, such as the include folder of the Vulkan SDK")
     parser.add_argument("--expand", action="append", default=[], help="additional guest entry to lift")
     args = parser.parse_args()
     if args.target and not args.zig:
@@ -97,11 +102,30 @@ def main():
         subprocess.run([*cxx_common, "-O0", "-c", str(prx_src), "-o", str(prx_obj)], check=True)
 
     sdl_flags = []
-    if not windows and not args.target:
+    if args.sdl2:
+        sdl = args.sdl2.resolve()
+        sdl_flags = ["-DPS3_VSH_SDL2", "-I", str(sdl / "include" / "SDL2"), str(sdl / "lib" / "libSDL2.dll.a")]
+        if windows:
+            shutil.copy(sdl / "bin" / "SDL2.dll", output)
+    elif not windows and not args.target:
         probe = subprocess.run(["pkg-config", "--cflags", "--libs", "sdl2"],
                                capture_output=True, text=True)
         if probe.returncode == 0 and probe.stdout.strip():
             sdl_flags = ["-DPS3_VSH_SDL2", *probe.stdout.split()]
+
+    # The renderer loads the Vulkan driver by itself, so only the headers are needed.
+    vulkan_flags = []
+    headers = args.vulkan_headers
+    if not headers and os.environ.get("VULKAN_SDK"):
+        headers = Path(os.environ["VULKAN_SDK"]) / ("Include" if os.name == "nt" else "include")
+    if headers:
+        if not (headers / "vulkan" / "vulkan_core.h").exists():
+            parser.error(f"no vulkan/vulkan_core.h in {headers}")
+        vulkan_flags = ["-DPS3_VSH_VULKAN", "-I", str(headers.resolve())]
+    elif not windows and Path("/usr/include/vulkan/vulkan_core.h").exists():
+        vulkan_flags = ["-DPS3_VSH_VULKAN"]
+    if not vulkan_flags:
+        print("No Vulkan headers found: this build draws on the CPU only. See --vulkan-headers.")
 
     cpu = []
     if args.cpu:
@@ -111,9 +135,10 @@ def main():
     subprocess.run([
         *cxx_common, "-O3", *cpu, "-Wno-psabi",
         *(str(ROOT / "src" / f"{name}.cpp") for name in (
-            "vsh_aot", "vsh_prx", "vsh_fs", "vsh_av", "vsh_rsx", "rsx_shader", "rsx_texture", "vsh_display", "spu_core", "vsh_spu")),
+            "vsh_aot", "vsh_prx", "vsh_fs", "vsh_av", "vsh_spu", "vsh_rsx", "vsh_display", "spu_core",
+            "rsx_state", "rsx_capture", "rsx_shader", "rsx_texture", "rsx_spirv", "rsx_vulkan")),
         *shard_objs, str(prx_obj), *objects,
-        *sdl_flags,
+        *sdl_flags, *vulkan_flags, *([] if windows else ["-ldl"]),
         "-o", str(executable),
     ], check=True)
     print(executable)

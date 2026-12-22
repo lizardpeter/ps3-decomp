@@ -7,14 +7,10 @@
 #include <cstring>
 
 namespace rsx {
-namespace {
 
-enum Format : uint8_t {
-    b8 = 0x81, a1r5g5b5, a4r4g4b4, r5g6b5, a8r8g8b8, dxt1, dxt23, dxt45, g8b8 = 0x8b,
-    r6g5b5 = 0x8f, depth24_d8 = 0x90, depth24_d8_float, depth16, depth16_float,
-    x16, y16_x16, r5g5b5a1 = 0x97, half4 = 0x9a, float4 = 0x9b, x32_float = 0x9c,
-    d1r5g5b5 = 0x9d, d8r8g8b8 = 0x9e, y16_x16_float = 0x9f,
-};
+using namespace texture_format;
+
+namespace {
 
 struct Tables {
     float unorm[256], gamma[256], snorm[256], biased[256], zero[256], one[256];
@@ -285,7 +281,9 @@ void Textures::sample(int unit, const Lanes coord[4], Lod mode, const Lanes &lev
             lod = square > 0 ? 0.5f * std::log2(square) : -16.0f;
         }
         for (const int i : {quad, quad + 1, quad + 4, quad + 5}) {
-            const float lambda = (mode == Lod::derivative ? lod : lod + level[i]) + t.lod_bias;
+            /* The limits apply before the choice between magnifying and minifying. */
+            const float lambda = std::max(std::min((mode == Lod::derivative ? lod : lod + level[i]) + t.lod_bias,
+                                                   t.max_lod), std::min(t.min_lod, t.max_lod));
             const bool minify = lambda > 0;
             const uint8_t filter = minify ? t.min_filter : t.mag_filter;
             const bool linear = filter != 1 && !(minify && (filter == 3 || filter == 5));
@@ -316,26 +314,50 @@ void Textures::sample(int unit, const Lanes coord[4], Lod mode, const Lanes &lev
     }
 }
 
+TextureLayout texture_layout(const uint32_t regs[8], uint32_t control3)
+{
+    TextureLayout layout;
+    const uint32_t width = regs[6] >> 16, height = regs[6] & 0xffff;
+    if (!(regs[3] >> 31) || !width || !height || width > 4096 || height > 4096)
+        return layout;
+    const uint8_t format_byte = static_cast<uint8_t>(regs[1] >> 8);
+    layout.format = static_cast<uint8_t>(format_byte & ~0x60);
+    layout.linear = format_byte & 0x20;
+    const uint32_t pitch = control3 & 0xfffff;
+    const uint32_t cell = compressed(layout.format) ? 4 : 1, bytes = block_size(layout.format);
+    uint32_t mips = std::max(1u, regs[1] >> 16 & 0xffff);
+    mips = std::min<uint32_t>(mips, std::bit_width(std::max(width, height) / cell | 1));
+    size_t total = 0;
+    for (uint32_t i = 0; i < mips; ++i) {
+        const uint32_t w = std::max(1u, width >> i), h = std::max(1u, height >> i);
+        const uint32_t columns = (w + cell - 1) / cell, rows = (h + cell - 1) / cell;
+        const uint32_t row = layout.linear && pitch ? pitch : columns * bytes;
+        layout.levels.push_back({total, w, h, columns, rows, row});
+        total += static_cast<size_t>(row) * rows;
+    }
+    /* The final row of a pitched surface may end at its last texel. */
+    const TextureLayout::Level &last = layout.levels.back();
+    layout.span = last.offset + static_cast<size_t>(last.rows - 1) * last.pitch + last.columns * bytes;
+    return layout;
+}
+
 void TextureCache::bind(guest_image *memory, uint32_t address, const uint32_t regs[8], uint32_t control3,
-                        Texture &out)
+                        Texture &out, bool tracked)
 {
     out.kind = Texture::Kind::none;
     out.levels.clear();
     out.storage.reset();
     const uint32_t format_reg = regs[1], address_reg = regs[2], control0 = regs[3], remap = regs[4],
                    filter = regs[5], rect = regs[6];
-    if (!(control0 >> 31) || !address)
+    const TextureLayout layout = texture_layout(regs, control3);
+    if (!layout.span || !address)
         return;
-    const uint32_t width = rect >> 16, height = rect & 0xffff;
-    if (!width || !height || width > 4096 || height > 4096)
-        return;
-    const uint8_t format_byte = static_cast<uint8_t>(format_reg >> 8);
-    const uint8_t format = static_cast<uint8_t>(format_byte & ~0x60);
-    const bool linear = format_byte & 0x20;
+    const uint8_t format = layout.format;
+    const bool linear = layout.linear;
     const uint32_t pitch = control3 & 0xfffff;
     const uint32_t cell = compressed(format) ? 4 : 1, bytes = block_size(format);
 
-    out.unnormalized = format_byte & 0x40;
+    out.unnormalized = format_reg >> 8 & 0x40;
     out.wrap_s = address_reg & 15;
     out.wrap_t = address_reg >> 8 & 15;
     out.min_filter = filter >> 16 & 7;
@@ -353,63 +375,66 @@ void TextureCache::bind(guest_image *memory, uint32_t address, const uint32_t re
         const int slot = c == 3 ? 0 : c + 1;
         const uint32_t from = remap >> (slot * 2) & 3, control = remap >> (8 + slot * 2) & 3;
         out.source[c] = static_cast<uint8_t>(from);
-        out.table[c] = control == 0 ? tables.zero : control == 1 ? tables.one
-                     : is_signed >> from & 1 ? tables.snorm
-                     : gamma >> c & 1 ? tables.gamma
-                     : biased ? tables.biased : tables.unorm;
+        using Decode = Texture::Decode;
+        out.decode[c] = control == 0 ? Decode::zero : control == 1 ? Decode::one
+                      : is_signed >> from & 1 ? Decode::snorm
+                      : gamma >> c & 1 ? Decode::gamma
+                      : biased ? Decode::biased : Decode::unorm;
+        const float *const by_decode[] = {tables.zero, tables.one, tables.unorm, tables.snorm, tables.gamma, tables.biased};
+        out.table[c] = by_decode[static_cast<size_t>(out.decode[c])];
     }
 
-    uint32_t mips = std::max(1u, format_reg >> 16 & 0xffff);
-    mips = std::min<uint32_t>(mips, std::bit_width(std::max(width, height) / (cell == 4 ? 4 : 1) | 1));
-
-    struct Source { size_t offset; uint32_t width, height, columns, rows, pitch; };
-    std::vector<Source> sources;
-    size_t total = 0;
-    for (uint32_t i = 0; i < mips; ++i) {
-        const uint32_t w = std::max(1u, width >> i), h = std::max(1u, height >> i);
-        const uint32_t columns = (w + cell - 1) / cell, rows = (h + cell - 1) / cell;
-        const uint32_t row = linear && pitch ? pitch : columns * bytes;
-        sources.push_back({total, w, h, columns, rows, row});
-        total += static_cast<size_t>(row) * rows;
-    }
-    /* The final row of a pitched surface may end at its last texel. */
-    const Source &last = sources.back();
-    const size_t span = last.offset + static_cast<size_t>(last.rows - 1) * last.pitch + last.columns * bytes;
+    const auto &sources = layout.levels;
+    const size_t span = layout.span;
     const uint8_t *data = guest_span(memory, address, span, false);
     if (!data)
         return;
+
+    const uint64_t key = (static_cast<uint64_t>(address) << 32 | rect)
+                       ^ (static_cast<uint64_t>(format_reg >> 8 & 0xffffff) << 40) ^ pitch * 0x9e3779b1ull;
+    /* Rehashes at most once per frame and GPU write. Tracked callers do not report their draws,
+     * so small textures, which VSH may rewrite within a frame, are always checked. */
+    const auto refresh = [&](Entry &entry) {
+        if (entry.known && entry.frame == frame_ && entry.epoch == epoch_ && !(tracked && span <= 65536))
+            return true;
+        const uint64_t hash = hash_bytes(data, span);
+        const bool same = entry.known && entry.hash == hash;
+        entry.known = true;
+        entry.hash = hash;
+        entry.frame = frame_;
+        entry.epoch = epoch_;
+        return same;
+    };
+    out.key = key;
 
     const bool in_place = linear && (format == a8r8g8b8 || format == half4 || format == float4);
     if (in_place) {
         out.kind = format == a8r8g8b8 ? Texture::Kind::argb8
                  : format == half4 ? Texture::Kind::half4 : Texture::Kind::float4;
-        for (const Source &s : sources)
+        for (const auto &s : sources)
             out.levels.push_back({data + s.offset, s.width, s.height, s.pitch});
+        if (tracked) {
+            Entry &entry = entries_[key];
+            refresh(entry);
+            out.hash = entry.hash;
+        }
         return;
     }
 
     const bool to_float = format == half4 || format == float4 || format == x32_float
                        || format == y16_x16_float || format == x16 || format == y16_x16;
     const uint32_t cell_out = to_float ? 16 : 4;
-    const uint64_t key = (static_cast<uint64_t>(address) << 32 | rect)
-                       ^ (static_cast<uint64_t>(format_reg >> 8 & 0xffffff) << 40) ^ pitch * 0x9e3779b1ull;
     Entry &entry = entries_[key];
-    bool fresh = entry.data && entry.frame == frame_ && entry.epoch == epoch_;
-    if (!fresh) {
-        const uint64_t hash = hash_bytes(data, span);
-        fresh = entry.data && entry.hash == hash;
-        entry.hash = hash;
-        entry.frame = frame_;
-        entry.epoch = epoch_;
-    }
+    const bool fresh = refresh(entry) && entry.data;
+    out.hash = entry.hash;
     size_t decoded = 0;
-    for (const Source &s : sources)
+    for (const auto &s : sources)
         decoded += static_cast<size_t>(s.width) * s.height * cell_out;
     if (!fresh) {
         /* A new buffer, because a queued draw may still hold the old one. */
         entry.data = std::make_shared<std::vector<uint8_t>>(decoded);
         uint8_t *to = entry.data->data();
-        for (const Source &s : sources) {
+        for (const auto &s : sources) {
             const uint32_t log_w = std::bit_width(s.width - 1), log_h = std::bit_width(s.height - 1);
             for (uint32_t y = 0; y < s.rows; ++y)
                 for (uint32_t x = 0; x < s.columns; ++x) {
@@ -455,7 +480,7 @@ void TextureCache::bind(guest_image *memory, uint32_t address, const uint32_t re
     out.storage = entry.data;
     out.kind = to_float ? Texture::Kind::float4 : Texture::Kind::decoded;
     size_t offset = 0;
-    for (const Source &s : sources) {
+    for (const auto &s : sources) {
         out.levels.push_back({entry.data->data() + offset, s.width, s.height, s.width * cell_out});
         offset += static_cast<size_t>(s.width) * s.height * cell_out;
     }

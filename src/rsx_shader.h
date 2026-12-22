@@ -41,7 +41,7 @@ struct FragmentOp {
     uint8_t opcode{}, dst{}, mask{}, clamp{}, texture{};
     uint8_t condition{7}, condition_register{}, condition_update{};
     uint8_t condition_swizzle[4]{0, 1, 2, 3};
-    bool half{}, saturate{}, no_dst{}, set_condition{}, expand{};
+    bool half{}, saturate{}, no_dst{}, set_condition{}, expand{}, has_constant{};
     float scale{1.0f};
     float constant[4]{};
     FragmentSource src[3]{};
@@ -55,10 +55,24 @@ struct FragmentProgram {
     /* Registers below these are used; the rest never need clearing. */
     uint8_t full_count{5}, half_count{9};
     bool valid{};
+    std::vector<uint32_t> code; /* the instruction words, without constants */
+};
+
+enum FragmentOpcode : uint8_t {
+    op_nop = 0x00, op_mov, op_mul, op_add, op_mad, op_dp3, op_dp4, op_dst, op_min, op_max,
+    op_slt, op_sge, op_sle, op_sgt, op_sne, op_seq, op_frc, op_flr, op_kil, op_pk4, op_up4,
+    op_ddx, op_ddy, op_tex, op_txp, op_txd, op_rcp, op_rsq, op_ex2, op_lg2, op_lit, op_lrp,
+    op_str, op_sfl, op_cos, op_sin, op_pk2, op_up2, op_pow, op_pkb, op_upb, op_pk16, op_up16,
+    op_bem, op_pkg, op_upg, op_dp2a, op_txl, op_txb = 0x31, op_refl = 0x36, op_dp2 = 0x38,
+    op_nrm, op_div, op_divsq, op_lif, op_fenct, op_fencb,
+    op_brk = 0x40, op_cal, op_ife, op_loop, op_rep, op_ret,
 };
 
 enum FragmentInput { input_position, input_color0, input_color1, input_fog, input_texcoord0,
                      input_facing = 14, input_count };
+
+/* The vertex output that feeds each fragment input. */
+constexpr int input_outputs[input_count] = {0, 1, 2, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 6, 0};
 
 struct FragmentBlock {
     Lanes in[input_count][4];

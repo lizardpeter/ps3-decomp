@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 namespace rsx {
 namespace {
@@ -239,16 +240,6 @@ void run_vertex(const VertexState &state, const float in[16][4], float out[16][4
 
 namespace {
 
-enum Opcode : uint8_t {
-    op_nop = 0x00, op_mov, op_mul, op_add, op_mad, op_dp3, op_dp4, op_dst, op_min, op_max,
-    op_slt, op_sge, op_sle, op_sgt, op_sne, op_seq, op_frc, op_flr, op_kil, op_pk4, op_up4,
-    op_ddx, op_ddy, op_tex, op_txp, op_txd, op_rcp, op_rsq, op_ex2, op_lg2, op_lit, op_lrp,
-    op_str, op_sfl, op_cos, op_sin, op_pk2, op_up2, op_pow, op_pkb, op_upb, op_pk16, op_up16,
-    op_bem, op_pkg, op_upg, op_dp2a, op_txl, op_txb = 0x31, op_refl = 0x36, op_dp2 = 0x38,
-    op_nrm, op_div, op_divsq, op_lif, op_fenct, op_fencb,
-    op_brk = 0x40, op_cal, op_ife, op_loop, op_rep, op_ret,
-};
-
 inline Lanes splat(float value) { return value - Lanes{}; }
 inline Lanes select(LaneMask mask, const Lanes &a, const Lanes &b) { return mask ? a : b; }
 inline Lanes truth(LaneMask mask) { return select(mask, splat(1), Lanes{}); }
@@ -381,6 +372,7 @@ FragmentProgram decode_fragment(const uint8_t *data, size_t size)
         const uint32_t d = word(offset), a = word(offset + 4), b = word(offset + 8), c = word(offset + 12);
         FragmentOp op;
         addresses.push_back(offset);
+        program.code.insert(program.code.end(), {d, a, b, c});
         offset += 16;
         op.opcode = static_cast<uint8_t>(bits(d, 24, 6) | bits(b, 31, 1) << 6);
         op.dst = static_cast<uint8_t>(bits(d, 1, 6));
@@ -435,6 +427,7 @@ FragmentProgram decode_fragment(const uint8_t *data, size_t size)
                 }
                 constant |= s.kind == FragmentSource::constant;
             }
+            op.has_constant = constant;
             if (constant) {
                 if (offset + 16 > size)
                     return program;
@@ -630,7 +623,9 @@ void run_fragment(const FragmentProgram &program, const TextureSampler &sampler,
             case op_sin: load(0); all(per_lane(s[0][0], [](float v) { return std::sin(v); })); break;
             case op_cos: load(0); all(per_lane(s[0][0], [](float v) { return std::cos(v); })); break;
             case op_pow: load(0); load(1);
-                for (int i = 0; i < lanes; ++i) d[0][i] = std::pow(s[0][0][i], s[1][0][i]);
+                /* Shader hardware goes through the logarithm, which negative numbers do not have. */
+                for (int i = 0; i < lanes; ++i)
+                    d[0][i] = s[0][0][i] < 0 ? std::numeric_limits<float>::quiet_NaN() : std::pow(s[0][0][i], s[1][0][i]);
                 all(Lanes(d[0])); break;
             case op_lit: case op_lif: load(0);
                 for (int i = 0; i < lanes; ++i) {
