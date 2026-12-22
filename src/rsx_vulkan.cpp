@@ -1014,7 +1014,7 @@ void Renderer::create_target_image(Target &t)
 void Renderer::load_rows(guest_image *memory, Target &t, uint32_t first, uint32_t rows)
 {
     const size_t row = static_cast<size_t>(t.width) * t.format.bytes;
-    const uint8_t *in = guest_span(memory, static_cast<uint64_t>(t.address) + static_cast<uint64_t>(first) * t.pitch,
+    const uint8_t *in = guest_span_shared(memory, static_cast<uint64_t>(t.address) + static_cast<uint64_t>(first) * t.pitch,
                                    static_cast<size_t>(rows - 1) * t.pitch + row, false);
     if (!in)
         return;
@@ -1076,7 +1076,7 @@ void Renderer::write_back(guest_image *memory, Target &t)
     const Slice stencil = packed ? fetch(count, VK_IMAGE_ASPECT_STENCIL_BIT) : Slice{};
     finish_now();
     t.newer = false;
-    uint8_t *out = guest_span(memory, t.address, t.size(), true);
+    uint8_t *out = guest_span_shared(memory, t.address, t.size(), true);
     if (!out)
         return;
     for (uint32_t y = 0; y < t.height; ++y) {
@@ -1109,7 +1109,7 @@ void Renderer::remember_pages(guest_image *memory, Target &t)
     t.pages.clear();
     t.checked_frame = frame_number_;
     t.checked_epoch = epoch_;
-    const uint8_t *data = guest_span(memory, t.address, t.size(), false);
+    const uint8_t *data = guest_span_shared(memory, t.address, t.size(), false);
     for (uint64_t at = 0; data && at < t.size(); at += page_size)
         t.pages.push_back(page_hash(data + at, static_cast<size_t>(std::min<uint64_t>(page_size, t.size() - at)),
                                     t.size() <= 262144));
@@ -1168,7 +1168,7 @@ Renderer::TargetPointer Renderer::target(guest_image *memory, uint32_t address, 
         t->depth = depth;
         t->width = std::max(width, found ? found->width : 0);
         t->height = std::max(height, found ? found->height : 0);
-        if (!guest_span(memory, address, t->size(), true))
+        if (!guest_span_shared(memory, address, t->size(), true))
             return nullptr;
         remove_overlaps(memory, address, t->size(), found.get());
         create_target_image(*t);
@@ -1292,7 +1292,7 @@ Image *Renderer::from_target(guest_image *memory, uint32_t address, const Textur
         const uint64_t from = address - t.address + level.offset;
         if (from >= t.size()) {
             const size_t bytes = static_cast<size_t>(level.rows - 1) * level.pitch + level.columns * t.format.bytes;
-            const uint8_t *data = guest_span(memory, static_cast<uint64_t>(address) + level.offset, bytes, false);
+            const uint8_t *data = guest_span_shared(memory, static_cast<uint64_t>(address) + level.offset, bytes, false);
             fits = data != nullptr;
             hash = hash * 31 + (data ? page_hash(data, bytes, true) : 0);
             outside.push_back(i);
@@ -1348,7 +1348,7 @@ Image *Renderer::from_target(guest_image *memory, uint32_t address, const Textur
         for (const uint32_t i : outside) {
             const auto &level = layout.levels[i];
             const size_t row = static_cast<size_t>(level.width) * t.format.bytes;
-            const uint8_t *in = guest_span(memory, static_cast<uint64_t>(address) + level.offset,
+            const uint8_t *in = guest_span_shared(memory, static_cast<uint64_t>(address) + level.offset,
                                            static_cast<size_t>(level.rows - 1) * level.pitch + row, false);
             const Slice data = stream(row * level.height);
             for (uint32_t y = 0; y < level.height; ++y)
@@ -2027,7 +2027,7 @@ void Renderer::draw(const State &state, const std::vector<uint32_t> &elements)
     size_t available = 0;
     const uint8_t *text = nullptr;
     for (size_t size = 16384; code && size >= 256 && !text; size /= 2)
-        if ((text = guest_span(state.mem_, code, size, false)))
+        if ((text = guest_span_shared(state.mem_, code, size, false)))
             available = size;
     if (!text)
         return;

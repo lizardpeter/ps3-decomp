@@ -1,4 +1,5 @@
 #include "vsh_spu.h"
+#include "host_thread.h"
 #include "lv2_boot.h"
 #include "spu_core.h"
 
@@ -89,7 +90,9 @@ struct VshSpu::Thread final : SpuCore {
     bool event_pending() override { return poll_events() & event_mask; }
 
     void load();
+    void start();
     void execute();
+    void end();
     uint32_t poll_events();
     uint32_t decrementer_now() const;
     void write_signal(int which, uint32_t value);
@@ -114,7 +117,10 @@ struct VshSpu::Thread final : SpuCore {
     std::string name;
     Image image;
     uint64_t arguments[4]{};
+    /* The host thread stays between runs, as some groups run hundreds of times a second. */
     std::thread host;
+    std::atomic<uint32_t> starts{};
+    std::atomic<bool> quit{};
     bool alive{};
     uint32_t exit_status{};
 
@@ -589,7 +595,7 @@ void VshSpu::Thread::receive_event(bool blocking)
         SpuHost::Event event{};
         bool got = spu.host_.take_event(queue, event);
         while (!got && blocking && !stop_requested()) {
-            spu.host_.changed().wait_for(execution, std::chrono::milliseconds(2));
+            spu.host_.wait_change(execution, std::chrono::milliseconds(2));
             got = spu.host_.take_event(queue, event);
         }
         if (got)
@@ -635,9 +641,36 @@ bool VshSpu::Thread::stop(uint32_t code)
     }
 }
 
+void VshSpu::Thread::start()
+{
+    if (!host.joinable())
+        host = std::thread([this] {
+            spu.host_.enter_thread();
+            set_host_priority(static_cast<int32_t>(group.priority));
+            for (uint32_t seen = 0;; ++seen) {
+                starts.wait(seen);
+                if (quit)
+                    return;
+                execute();
+            }
+        });
+    ++starts;
+    starts.notify_one();
+}
+
+/* The thread does not run any more, or was told to stop. Without the execution lock. */
+void VshSpu::Thread::end()
+{
+    if (!host.joinable())
+        return;
+    quit = true;
+    ++starts;
+    starts.notify_one();
+    host.join();
+}
+
 void VshSpu::Thread::execute()
 {
-    spu.host_.enter_thread();
     run();
     const std::lock_guard execution(spu.execution_);
     alive = false;
@@ -647,13 +680,13 @@ void VshSpu::Thread::execute()
         if (!group.cause)
             group.cause = all_threads_exit;
         group.ended = true;
-        spu.host_.changed().notify_all();
+        spu.host_.notify_change();
     }
 }
 
 /* ---- LV2 ---- */
 
-VshSpu::VshSpu(guest_image *memory, std::mutex &execution, SpuHost &host)
+VshSpu::VshSpu(guest_image *memory, ExecutionLock &execution, SpuHost &host)
     : memory_(memory), execution_(execution), host_(host)
 {
 }
@@ -664,8 +697,7 @@ VshSpu::~VshSpu()
         for (auto &thread : group->threads) {
             thread->request_stop();
             thread->wake();
-            if (thread->host.joinable())
-                thread->host.join();
+            thread->end();
         }
 }
 
@@ -689,12 +721,10 @@ VshSpu::Thread *VshSpu::find_thread(uint64_t id)
 /* The threads of an ended group no longer need the execution lock. */
 void VshSpu::reap(Group &group)
 {
+    execution_.unlock();
     for (auto &thread : group.threads)
-        if (thread->host.joinable()) {
-            execution_.unlock();
-            thread->host.join();
-            execution_.lock();
-        }
+        thread->end();
+    execution_.lock();
 }
 
 void VshSpu::stop_group(Group &group, uint32_t cause, uint32_t status)
@@ -707,7 +737,7 @@ void VshSpu::stop_group(Group &group, uint32_t cause, uint32_t status)
         thread->request_stop();
         thread->wake();
     }
-    host_.changed().notify_all();
+    host_.notify_change();
 }
 
 uint32_t VshSpu::try_join(uint32_t id, Join &result)
@@ -862,8 +892,8 @@ uint32_t VshSpu::start_group(uint32_t id)
         return cell_esrch;
     if (group->running || group->threads.size() != group->count)
         return cell_estat;
-    reap(*group);
-    std::printf("LV2 173 starting SPU group 0x%08" PRIx32 " (%s)\n", id, group->name.c_str());
+    if (lv2_boot_logs(173))
+        std::printf("LV2 173 starting SPU group 0x%08" PRIx32 " (%s)\n", id, group->name.c_str());
     group->cause = group->status = 0;
     group->ended = false;
     group->running = group->count;
@@ -871,8 +901,7 @@ uint32_t VshSpu::start_group(uint32_t id)
         thread->load();
     for (auto &thread : group->threads) {
         thread->alive = true;
-        Thread *started = thread.get();
-        thread->host = std::thread([started] { started->execute(); });
+        thread->start();
     }
     if (group->run_queue)
         host_.send_event(group->run_queue, {run_event_key, id, 0, 0});
@@ -888,7 +917,8 @@ bool VshSpu::handles(uint64_t number)
 uint32_t VshSpu::call(uint64_t pc_, uint64_t number, const uint64_t args[8])
 {
     const auto trace = [&](const char *name) {
-        std::printf("0x%08" PRIx64 " LV2 %" PRIu64 " %s (0x%" PRIx64 ", 0x%" PRIx64 ", 0x%" PRIx64 ", 0x%" PRIx64 ")\n", pc_,
+        if (lv2_boot_logs(number))
+            std::printf("0x%08" PRIx64 " LV2 %" PRIu64 " %s (0x%" PRIx64 ", 0x%" PRIx64 ", 0x%" PRIx64 ", 0x%" PRIx64 ")\n", pc_,
                     number, name, args[0], args[1], args[2], args[3]);
     };
     switch (number) {

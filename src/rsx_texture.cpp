@@ -386,7 +386,7 @@ void TextureCache::bind(guest_image *memory, uint32_t address, const uint32_t re
 
     const auto &sources = layout.levels;
     const size_t span = layout.span;
-    const uint8_t *data = guest_span(memory, address, span, false);
+    const uint8_t *data = guest_span_shared(memory, address, span, false);
     if (!data)
         return;
 

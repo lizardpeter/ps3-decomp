@@ -2,8 +2,14 @@
 
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+/* Everything that a system call prints goes through its own decision. */
+static bool quiet;
+#define printf(...) (quiet ? 0 : printf(__VA_ARGS__))
+#define puts(text) (quiet ? 0 : puts(text))
 
 #define CELL_EAGAIN UINT32_C(0x80010001)
 #define CELL_EINVAL UINT32_C(0x80010002)
@@ -669,9 +675,27 @@ static uint32_t reserve_range(struct lv2_boot *lv2, const struct guest_image *me
     return 0;
 }
 
+bool lv2_boot_logs(uint64_t number)
+{
+    static uint16_t counts[1024];
+    static int all = -1;
+    if (all < 0) {
+        const char *log = getenv("PS3_VSH_LOG");
+        all = log && !strcmp(log, "all");
+    }
+    if (all || number >= 1024 || counts[number] < 200) {
+        if (number < 1024)
+            ++counts[number];
+        return true;
+    }
+    return false;
+}
+
 uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_t pc,
                       uint64_t number, const uint64_t args[8])
 {
+    /* The guest's own messages always show. */
+    quiet = number != 403 && !lv2_boot_logs(number);
     if (number < 510 || number > 514)
         printf("0x%08" PRIx64 " LV2 %" PRIu64, pc, number);
     switch (number) {

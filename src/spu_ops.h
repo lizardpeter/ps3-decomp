@@ -397,12 +397,19 @@ inline U32 to_word(F32 v, bool is_signed, int exponent)
     return out;
 }
 
+/* A double operation gives the default NaN, whatever NaNs went in. */
+inline U32 quiet(F64 value)
+{
+    const U64 good = as<U64>(value == value);
+    return as<U32>((as<U64>(value) & good) | (~good & 0x7ff8000000000000u));
+}
+
 inline U32 double_multiply_add(U32 a, U32 b, U32 t, double sign_ab, double sign_t)
 {
     F64 out = as<F64>(t);
     for (int i = 0; i < 2; ++i)
         out[i] = std::fma(sign_ab * as<F64>(a)[i], as<F64>(b)[i], sign_t * out[i]);
-    return as<U32>(out);
+    return quiet(out);
 }
 
 /* Local store holds big-endian data. */
@@ -553,9 +560,9 @@ inline U32 op_frsqest(U32 a) { return as<U32>(saturate(1.0f / square_root(absolu
 inline U32 op_fi(U32 b) { return as<U32>(as<F32>(b)); }
 inline U32 op_fesd(U32 a) { return as<U32>((F64{static_cast<double>(as<F32>(a)[1]), static_cast<double>(as<F32>(a)[3])})); }
 inline U32 op_frds(U32 a) { return as<U32>((F32{0, static_cast<float>(as<F64>(a)[0]), 0, static_cast<float>(as<F64>(a)[1])})); }
-inline U32 op_dfa(U32 a, U32 b) { return as<U32>(as<F64>(a) + as<F64>(b)); }
-inline U32 op_dfs(U32 a, U32 b) { return as<U32>(as<F64>(a) - as<F64>(b)); }
-inline U32 op_dfm(U32 a, U32 b) { return as<U32>(as<F64>(a) * as<F64>(b)); }
+inline U32 op_dfa(U32 a, U32 b) { return quiet(as<F64>(a) + as<F64>(b)); }
+inline U32 op_dfs(U32 a, U32 b) { return quiet(as<F64>(a) - as<F64>(b)); }
+inline U32 op_dfm(U32 a, U32 b) { return quiet(as<F64>(a) * as<F64>(b)); }
 inline U32 op_fscrrd() { return as<U32>(U64{}); }
 inline U32 op_mfspr() { return as<U32>(U64{}); }
 inline U32 op_fsmbi(int32_t i) { return byte_mask(static_cast<uint32_t>(i)); }

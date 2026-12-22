@@ -100,7 +100,7 @@ void State::fetch_attribute(int index, uint32_t vertex, float out[4]) const
     if (frequency > 1)
         vertex /= frequency;
     const size_t size = type == 6 ? 4 : count * component_size(type);
-    const uint8_t *p = base ? guest_span(mem_, static_cast<uint64_t>(base) + static_cast<uint64_t>(vertex) * stride,
+    const uint8_t *p = base ? guest_span_shared(mem_, static_cast<uint64_t>(base) + static_cast<uint64_t>(vertex) * stride,
                                          size, false) : nullptr;
     if (p)
         decode_attribute(type, count, p, out);
@@ -115,7 +115,7 @@ void State::fetch_attributes(int index, uint32_t first, size_t count, const uint
         const uint32_t array = reg(array_offset + static_cast<uint32_t>(index) * 4);
         const uint32_t base = resolve(array >> 31, (array & 0x7fffffff) + reg(base_offset));
         const size_t bytes = type == 6 ? 4 : size * component_size(type);
-        const uint8_t *p = base ? guest_span(mem_, static_cast<uint64_t>(base) + static_cast<uint64_t>(first) * stride,
+        const uint8_t *p = base ? guest_span_shared(mem_, static_cast<uint64_t>(base) + static_cast<uint64_t>(first) * stride,
                                              (count - 1) * stride + bytes, false) : nullptr;
         if (p) {
             for (size_t i = 0; i < count; ++i, p += stride) {

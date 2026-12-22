@@ -592,10 +592,19 @@ def branch_successors(address, word):
 def jtable_targets(image, bctr_addr):
     if bctr_addr < 8:
         return []
-    prev2, prev = image.u32s(bctr_addr - 8, 2)
-    if prev != 0x7c0903a6:  # mtctr r0
-        return []
-    if (prev2 & 0xfc1f07ff) != 0x7c000214:  # add r0, r0, rN
+    # add rX, rA, rB; mtctr rX; bctr, with other instructions in between at most. The offsets follow the branch.
+    before = image.u32s(bctr_addr - 24, 6) if bctr_addr >= 24 and any(
+        start <= bctr_addr - 24 < end for start, end in image.executable_sections) else image.u32s(bctr_addr - 8, 2)
+    before = list(before)
+    register = None
+    while before:
+        word = before.pop()
+        if register is None:
+            if word & 0xfc1fffff == 0x7c0903a6:  # mtctr rX
+                register = word >> 21 & 31
+        elif word & 0xfc0007ff == 0x7c000214 and word >> 21 & 31 == register:
+            break
+    else:
         return []
     base = bctr_addr + 4
     if not any(start <= base and base + 4 <= end for start, end in image.executable_sections):
@@ -1013,6 +1022,16 @@ def main():
                 if toc == 0x6f5558 and 0x200000 <= code < 0x300000 and code % 4 == 0:
                     np_entries.add(code)
         ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(np_entries), 360000, walk_fixed=True)])
+        # Every other function that has a descriptor can be called through it, in whatever order threads run.
+        code_start, code_end = next((start, end) for start, end in vsh.executable_sections if start <= 0x200000 < end)
+        rest = set()
+        for _, seg_data in vsh.segments:
+            for off in range(0, len(seg_data) - 7, 4):
+                code, toc = struct.unpack_from(">II", seg_data, off)
+                if toc == 0x6f5558 and code_start <= code < code_end and code % 4 == 0:
+                    rest.add(code)
+        np_entries |= rest
+        ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(rest), 1000000, walk_fixed=True)])
         covered = {a for s, e in ranges for a in range(s, e, 4)}
         all_cont = sorted({
             e for s, e in ranges
@@ -1020,7 +1039,7 @@ def main():
             and any(es <= e and e + 4 <= ee for es, ee in image.executable_sections)
             and branch_successors(e - 4, image.u32s(e - 4, 1)[0])[1]
         })
-        ranges = sorted([*ranges, *discover_blocks(image, ranges, all_cont, 40000, walk_fixed=True)])
+        ranges = sorted([*ranges, *discover_blocks(image, ranges, all_cont, 400000, walk_fixed=True)])
     else:
         late_boot_entries = set()
         xreg_post_entries = set()

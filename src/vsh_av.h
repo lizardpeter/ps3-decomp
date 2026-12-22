@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "vsh_audio.h"
+
 /*
  * AV manager behind sys_uart (LV2 367-370): answers the libavset command
  * stream the way a retail console with one HDMI TV attached does. Packet
@@ -17,7 +19,11 @@ public:
     /* Parse one sys_uart_send buffer, appending replies and events to rx. */
     void send(const uint8_t *data, size_t size, std::vector<uint8_t> &rx);
 
+    /* The sound on HDMI. */
+    const AudioMode &audio() const { return audio_; }
+
 private:
+    void set_audio_mode(const uint8_t *packet, size_t size);
     uint32_t monitor_status(uint32_t avport, std::vector<uint8_t> &body) const;
     void hdmi_info(std::vector<uint8_t> &body) const;
     uint32_t set_av_config(const uint8_t *packet, size_t size, bool &hdmi_configured) const;
@@ -29,4 +35,5 @@ private:
     uint32_t events_{};
     bool authenticated_{};
     bool configured_{};
+    AudioMode audio_{};
 };

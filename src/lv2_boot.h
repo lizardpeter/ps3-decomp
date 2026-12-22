@@ -36,6 +36,7 @@ struct lv2_light_mutex {
     uint32_t id;
     uint32_t protocol;
     uint32_t control;
+    uint32_t signaled; /* released while nobody slept */
     uint64_t name;
 };
 
@@ -193,6 +194,10 @@ const struct lv2_ppu_thread *lv2_boot_get_ppu_thread(const struct lv2_boot *lv2,
 
 /* The thread must have ended. Its stack goes back to the pool. */
 void lv2_boot_release_ppu_thread(struct lv2_boot *lv2, struct guest_image *memory, uint32_t id);
+
+/* Whether to log this system call. Only the first calls of each number are, as some run hundreds of times a second,
+ * unless PS3_VSH_LOG=all is set. Execution lock held. */
+bool lv2_boot_logs(uint64_t number);
 
 uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_t pc,
                       uint64_t number, const uint64_t args[8]);

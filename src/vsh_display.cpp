@@ -23,7 +23,7 @@ VshDisplay::~VshDisplay()
     if (window_)
         SDL_DestroyWindow(static_cast<SDL_Window *>(window_));
     if (active_)
-        SDL_Quit();
+        SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER);
 #endif
 }
 
@@ -121,7 +121,7 @@ bool VshDisplay::init(uint32_t width, uint32_t height, bool vulkan)
     tex_w_ = width;
     tex_h_ = height;
     if (!(vulkan && create_window(SDL_WINDOW_VULKAN)) && !use_software()) {
-        SDL_Quit();
+        SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER);
         return false;
     }
     SDL_GameController *pad = nullptr;

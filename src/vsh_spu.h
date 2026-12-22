@@ -1,6 +1,7 @@
 #ifndef PS3_VSH_SPU_H
 #define PS3_VSH_SPU_H
 
+#include "execution_lock.h"
 #include "guest_image.h"
 
 #include <condition_variable>
@@ -21,8 +22,10 @@ public:
     /* False when the queue is empty. */
     virtual bool take_event(uint32_t queue, Event &event) = 0;
     virtual uint32_t set_event_flag(uint32_t flag, uint64_t bits) = 0;
-    /* Wakes PPU threads and SPU threads that wait on changed(). */
-    virtual std::condition_variable &changed() = 0;
+    /* Lets go of the execution lock until something changes, or for the given time. */
+    virtual void wait_change(std::unique_lock<ExecutionLock> &lock, std::chrono::milliseconds time) = 0;
+    /* Wakes the PPU threads and SPU threads that can go on. Execution lock held. */
+    virtual void notify_change() = 0;
 
 protected:
     ~SpuHost() = default;
@@ -31,7 +34,7 @@ protected:
 /* LV2 SPU images, thread groups and threads (system calls 156 to 199 and 248 to 254). */
 class VshSpu {
 public:
-    VshSpu(guest_image *memory, std::mutex &execution, SpuHost &host);
+    VshSpu(guest_image *memory, ExecutionLock &execution, SpuHost &host);
     ~VshSpu();
 
     /* Handles every SPU system call except the group join. Execution lock held. */
@@ -60,7 +63,7 @@ private:
     Thread *find_thread(uint64_t id);
 
     guest_image *memory_;
-    std::mutex &execution_;
+    ExecutionLock &execution_;
     SpuHost &host_;
     std::mutex line_; /* makes 128-byte line updates atomic between SPUs */
     std::map<uint32_t, std::unique_ptr<Group>> groups_;

@@ -104,6 +104,21 @@ bool guest_map(struct guest_image *image, uint32_t address, uint32_t size, bool 
     return true;
 }
 
+struct guest_retired {
+    struct guest_retired *next;
+    uint8_t *data;
+};
+
+void guest_collect(struct guest_image *image)
+{
+    while (image->retired) {
+        struct guest_retired *retired = image->retired;
+        image->retired = retired->next;
+        free(retired->data);
+        free(retired);
+    }
+}
+
 bool guest_unmap(struct guest_image *image, uint32_t address)
 {
     for (size_t index = 0; index < image->count; ++index) {
@@ -115,7 +130,11 @@ bool guest_unmap(struct guest_image *image, uint32_t address)
         image->regions[index] = image->regions[--image->count];
         page_table_rebuild(image);
         __atomic_add_fetch(&image->generation, 1, __ATOMIC_SEQ_CST);
-        free(data);
+        struct guest_retired *retired = malloc(sizeof *retired);
+        if (retired) { /* without it, the memory is lost, which is better than a crash */
+            *retired = (struct guest_retired){image->retired, data};
+            image->retired = retired;
+        }
         return true;
     }
     return false;
@@ -123,6 +142,7 @@ bool guest_unmap(struct guest_image *image, uint32_t address)
 
 void guest_release(struct guest_image *image)
 {
+    guest_collect(image);
     for (size_t index = 0; index < image->count; ++index)
         free(image->regions[index].data);
     free(image->page_table);
@@ -191,19 +211,12 @@ void guest_write(struct guest_image *image, uint64_t address, size_t size, uint6
     if (!data)
         return;
     if (size == 4) {
-        data[0] = (uint8_t)(value >> 24);
-        data[1] = (uint8_t)(value >> 16);
-        data[2] = (uint8_t)(value >> 8);
-        data[3] = (uint8_t)value;
+        /* In one store, as another thread may be reading. */
+        const uint32_t word = __builtin_bswap32((uint32_t)value);
+        memcpy(data, &word, sizeof word);
     } else if (size == 8) {
-        data[0] = (uint8_t)(value >> 56);
-        data[1] = (uint8_t)(value >> 48);
-        data[2] = (uint8_t)(value >> 40);
-        data[3] = (uint8_t)(value >> 32);
-        data[4] = (uint8_t)(value >> 24);
-        data[5] = (uint8_t)(value >> 16);
-        data[6] = (uint8_t)(value >> 8);
-        data[7] = (uint8_t)value;
+        const uint64_t word = __builtin_bswap64(value);
+        memcpy(data, &word, sizeof word);
     } else if (size == 1) {
         data[0] = (uint8_t)value;
     } else if (size == 2) {

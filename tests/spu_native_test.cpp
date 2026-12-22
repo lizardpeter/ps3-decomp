@@ -27,6 +27,7 @@ struct Machine : SpuCore {
     uint32_t operations{};
     uint64_t steps{};
     uint32_t written_values{};
+    bool blind{}; /* the program switched interrupts off, and with them the check at branches */
 
     void reset()
     {
@@ -34,7 +35,7 @@ struct Machine : SpuCore {
         goal = nullptr;
         operations = written_values = 0;
         steps = 0;
-        interrupts = false;
+        interrupts = blind = false;
     }
     int differing_registers() const
     {
@@ -47,6 +48,7 @@ struct Machine : SpuCore {
     {
         if (!goal)
             return;
+        blind |= !interrupts;
         bool found = pc == goal->pc && operations + ahead == goal->operations && differing_registers() <= allowed;
         if (found) {
             steps += 1000; /* comparing memory takes long */
@@ -79,7 +81,12 @@ struct Machine : SpuCore {
 };
 
 Machine *running;
-void on_timer(int) { running->request_stop(); }
+volatile std::sig_atomic_t timer_fired;
+void on_timer(int)
+{
+    timer_fired = 1;
+    running->request_stop();
+}
 
 }
 
@@ -155,25 +162,60 @@ int main(int argc, char **argv)
                 uint8_t *const last = interpreted->local_store + native->pc;
                 const bool at_branch = next_step == SpuNative::interpret && (*last == 0x35 || *last == 0x25);
                 if (at_branch) {
+                    /* The program can read that word, so both run with the stop in place. */
+                    native->reset();
+                    std::memcpy(native->r, start->r, sizeof start->r);
+                    std::memcpy(native->local_store, start->local_store, SpuCore::local_store_size);
+                    const uint32_t end = native->pc;
+                    std::memset(native->local_store + end, 0, 4);
+                    native->pc = start->pc;
+#if defined(__SSE__)
+                    _mm_setcsr(0xffc0);
+#endif
+                    program.run(*native, base);
+#if defined(__SSE__)
+                    _mm_setcsr(saved);
+#endif
+                    native->pc &= SpuCore::local_store_size - 4;
+                    if (native->pc != end) {
+                        ++unknown;
+                        continue;
+                    }
                     std::memset(last, 0, 4);
                 } else {
                     interpreted->goal = native.get();
                     interpreted->interrupts = true;
                 }
                 running = interpreted.get();
+                timer_fired = 0;
                 const itimerval late{{}, {2, 0}};
                 setitimer(ITIMER_REAL, &late, nullptr);
                 interpreted->run();
                 setitimer(ITIMER_REAL, &off, nullptr);
-                if (at_branch && interpreted->stop_requested()) {
-                    ++unknown;
+                if (timer_fired) {
+                    ++unknown; /* the interpreter takes too long to get there */
                     continue;
                 }
                 if (at_branch) {
-                    std::memcpy(last, native->local_store + native->pc, 4);
                     interpreted->goal = native.get();
-                } else if (!interpreted->interrupts) {
-                    ++unknown; /* the program switched them off, and the comparison with them */
+                } else if (!interpreted->interrupts || interpreted->blind) {
+                    ++unknown;
+                    continue;
+                }
+                const auto same_code = [&] {
+                    const uint32_t *code = program.code;
+                    for (size_t i = 0; i < program.range_count; code += program.ranges[i++].size / 4)
+                        if (std::memcmp(interpreted->local_store + base + program.ranges[i].offset, code, program.ranges[i].size))
+                            return false;
+                    return true;
+                };
+                if (at_branch)
+                    std::memcpy(last, start->local_store + native->pc, 4);
+                const bool intact = same_code();
+                if (at_branch)
+                    std::memset(last, 0, 4);
+                if (!intact) {
+                    ++overwritten;
                     continue;
                 }
                 const int registers = interpreted->differing_registers();

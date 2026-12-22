@@ -16,7 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCAL_STORE = 0x40000
 
 # SPU ELFs are found by looking for them. These files hold the ones that the shell runs.
-ELF_FILES = ("vsh", "libac3dec", "libjpgdec", "libpngdec", "lines", "earth")
+ELF_FILES = ("vsh", "sys_audio", "libac3dec", "libjpgdec", "libpngdec", "lines", "earth")
+
+# ELFs that are linked at 0 and loaded elsewhere: the plug-ins of the sound mixer. The mixer itself is not.
+MOVABLE_ELFS = {("sys_audio", number) for number in (0, 1, 2, 4, 5)}
 
 # Code that the firmware keeps without an ELF header: file, name, offset, size, the start of its hash, its
 # usual address in local store, whether that changes from load to load, and where it is entered.
@@ -103,8 +106,8 @@ class Program:
         # Function addresses, in instructions and in data.
         while True:
             known = len(self.code)
-            guesses = [i.imm for i in self.code.values() if i.name == "ila"] if not movable else []
-            for block in data:
+            guesses = [i.imm for i in self.code.values() if i.name == "ila"] if data or not movable else []
+            for block in () if movable else data:  # small numbers look like addresses in a program linked at 0
                 guesses += struct.unpack(f">{len(block) // 4}I", block[:len(block) // 4 * 4])
             for guess in guesses:
                 if guess % 4 == 0 and link <= guess < link + len(image) and guess not in self.leaders:
@@ -230,7 +233,7 @@ class Emitter:
         self.out.append("    " * depth + text)
 
     def address(self, address):
-        offset = address - self.program.link
+        offset = address - self.program.link & 0xffffffff
         return f"base + 0x{offset:x}u" if self.program.movable else f"0x{address & (LOCAL_STORE - 4):x}u"
 
     def trace(self, leader, trace):
@@ -498,7 +501,7 @@ def main():
                 print(f"{stem} at 0x{at:x}: skipped, it has overlays")
                 continue
             programs.append(Program(isa, f"{re.sub(chr(92) + 'W', '_', stem)}_{number}", f"{stem} at 0x{at:x}", text[0][1],
-                                    text[0][0], [entry], False, [l[1] for l in loads]))
+                                    text[0][0], [entry], (stem, number) in MOVABLE_ELFS, [l[1] for l in loads]))
     for stem, name, offset, size, digest, link, movable, entries in RAW:
         if stem not in files:
             continue

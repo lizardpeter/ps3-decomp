@@ -4,6 +4,7 @@
  *       -x c src/guest_image.c -o work/spu-test && work/spu-test
  */
 #include "spu_core.h"
+#include "lv2_boot.h"
 #include "vsh_spu.h"
 
 #include <chrono>
@@ -11,6 +12,8 @@
 #include <cstring>
 #include <initializer_list>
 #include <thread>
+
+bool lv2_boot_logs(uint64_t) { return true; }
 
 namespace {
 int failures;
@@ -56,15 +59,20 @@ struct Bare final : SpuCore {
 };
 
 guest_image memory{};
-std::mutex execution;
+ExecutionLock execution;
 
 struct Host final : SpuHost {
     void enter_thread() override {}
     uint32_t send_event(uint32_t, const Event &) override { return 0; }
     bool take_event(uint32_t, Event &) override { return false; }
     uint32_t set_event_flag(uint32_t, uint64_t) override { return 0; }
-    std::condition_variable &changed() override { return condition; }
-    std::condition_variable condition;
+    void wait_change(std::unique_lock<ExecutionLock> &lock, std::chrono::milliseconds) override
+    {
+        lock.unlock();
+        std::this_thread::yield();
+        lock.lock();
+    }
+    void notify_change() override {}
 };
 }
 
@@ -120,7 +128,7 @@ int main()
     VshSpu::Join result{};
     uint32_t joined;
     while ((joined = system.try_join(group, result)) == 0x8001000a)
-        host.condition.wait_for(lock, std::chrono::milliseconds(1));
+        host.wait_change(lock, std::chrono::milliseconds(1));
     expect("join", joined, 0);
     expect("every thread exited", result.cause, 2);
     expect("atomic increments", guest_read(&memory, 0x14000, 4), 4000);

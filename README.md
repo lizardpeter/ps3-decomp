@@ -69,7 +69,15 @@ A new guest flash then shows Sony's Initial Setup at 1920x1080, followed by the 
 
 SPU threads run Sony's own SPU programs: the SPURS kernel, the wave, the boot animation, JPEG decoding, and UI surfaces. `tools/spu_lift.py` translates those programs to C++ when the host is built, and `src/vsh_spu.cpp` provides DMA, atomics, events, and the LV2 thread group calls. Each SPU thread has its own host thread. PPU code runs under one execution lock, and SPU conditional stores take the same lock.
 
-A translated program is one function with a block per branch target. SPU programs load over each other at run time, so `src/spu_core.cpp` compares local store with the translated code before it enters a program, and looks again when a DMA transfer overwrites running code. Code without a translation goes to an interpreter that shares its instruction definitions (`src/spu_ops.h`), so both compute the same results. Nothing in the XMB screens tested so far needs it. The lifter covers the SPU programs in `vsh.elf`, `libsre`, `raf`, `libac3dec`, `libjpgdec` and `libpngdec`, and the wave's own in `lines.qrc` and `earth.qrc`. It reads the last two from `work/dev_flash/dev_flash`; pass `--dev-flash` to `tools/build_vsh.py` if they are elsewhere. Without them the wave is interpreted, at less than half the frame rate.
+A translated program is one function with a block per branch target. SPU programs load over each other at run time, so `src/spu_core.cpp` compares local store with the translated code before it enters a program, and looks again when a DMA transfer overwrites running code. Code without a translation goes to an interpreter that shares its instruction definitions (`src/spu_ops.h`), so both compute the same results. Nothing in the XMB screens tested so far needs it. The lifter covers the SPU programs in `vsh.elf`, `sys_audio`, `libsre`, `raf`, `libac3dec`, `libjpgdec` and `libpngdec`, and the wave's own in `lines.qrc` and `earth.qrc`. It reads the last two from `work/dev_flash/dev_flash`; pass `--dev-flash` to `tools/build_vsh.py` if they are elsewhere. Without them the wave is interpreted, at less than half the frame rate.
+
+### Sound
+
+VSH mixes its own sound: `sys_audio` runs a mixer on the SPUs and puts blocks of 128 frames into a ring that the RSX plays. `src/vsh_audio.cpp` takes that ring's place (LV2 650 to 659), with the format that VSH sets through the AV manager. The host's sound device sets the pace, so the two clocks never drift apart. Only as much is queued as the device needs for its next period, plus a cushion that grows after a dropout and shrinks again. The guest's 48 kHz samples reach a 48 kHz device unchanged, and others through a 32-tap filter.
+
+`src/audio_output.cpp` plays through WASAPI on Windows. It is event-driven, uses the shortest period that the driver offers in shared mode, and follows the default device. `PS3_VSH_AUDIO=exclusive` takes the device for itself, which has the shortest delay but silences other programs. Elsewhere it plays through SDL. Runs without a window are silent unless `PS3_VSH_AUDIO=shared` is set, and `PS3_VSH_AUDIO=off` turns sound off.
+
+PPU threads share one execution lock, and `src/execution_lock.h` hands it to a more urgent thread at the next call, as LV2 would preempt. That keeps the sound going while the main thread builds a frame. The RSX thread draws without the lock.
 
 ### Graphics
 
@@ -91,7 +99,7 @@ On the captured XMB screens, the frames differ by at most 6 of 255 steps, with 0
 
 ### Known limits
 
-There is no sound (the audio SPU group is created, but nothing consumes its output) and no network. Speed on a real GPU has not been measured yet. Without drawing, the XMB runs at about 16 frames per second on two slow cores. Most of each frame is the wave, which the SPU interpreter computes, so translating SPU programs to native code is the next step. With a CPU Vulkan driver in place of the GPU, the same machine reaches about 4 frames per second at 1080p.
+There is no network. Speed on a real GPU has not been measured yet. Without drawing, the XMB runs at 40 to 55 frames per second on two slow cores, with sound. With a CPU Vulkan driver in place of the GPU, the same machine reaches about 5 frames per second at 1080p.
 
 Restarting from inside VSH does not finish. VSH offers it after an improper shutdown, so close the window to quit: that counts as turning the console off. After a crash, delete `tmp/turnoff` from the guest hard disk folder.
 
@@ -115,7 +123,9 @@ Default keyboard bindings in `PS3_VSH_WINDOW=1` mode:
 
 Useful headless / debugging environment variables:
 - `PS3_VSH_RENDERER=software` — draw on the CPU instead of with Vulkan.
-- `PS3_VSH_FPS=1` — log the frame rate every two seconds.
+- `PS3_VSH_FPS=1` — log the frame rate, the queued sound and the dropouts every two seconds.
+- `PS3_VSH_AUDIO=shared|exclusive|off` — see [Sound](#sound). `PS3_VSH_AUDIO_CAPTURE=<FILE>` records what VSH plays to a WAV file.
+- `PS3_VSH_LOG=all` — log every system call. Normally only the first 200 of each kind are.
 - `PS3_VSH_FAST_RENDER=1` — with `PS3_VSH_DUMP_FROM_FRAME`, draws nothing before that frame.
 - `PS3_VSH_EXIT_AFTER_FRAME=<N>` — exit cleanly after `<N>` RSX flips.
 - `PS3_VSH_DUMP_FROM_FRAME=<N>` — dump PPM screenshots (`work/rsx_frame_<N>.ppm`) starting at frame `<N>` (every 10 frames).
@@ -126,7 +136,7 @@ Useful headless / debugging environment variables:
 - `PS3_VSH_SPU_TRACE=1` — log SPU thread exits and interrupt mailbox calls.
 - `PS3_VSH_SPU_CHECK=1` — report SPU code that has no translation. `PS3_VSH_SPU_INTERPRET=1` interprets all of it.
 
-`tests/rsx_test.cpp` checks the renderers on hand-assembled programs, and with `--vulkan` runs every shader instruction with random operands on both. `tests/spu_test.cpp` checks the SPUs, including atomics between two threads. `tests/spu_native_test.cpp` runs the translated SPU programs from random states and compares registers, memory and channel operations with the interpreter. The first comment of each has the build command.
+`tests/rsx_test.cpp` checks the renderers on hand-assembled programs, and with `--vulkan` runs every shader instruction with random operands on both. `tests/spu_test.cpp` checks the SPUs, including atomics between two threads. `tests/spu_native_test.cpp` runs the translated SPU programs from random states and compares registers, memory and channel operations with the interpreter. `tests/audio_test.cpp` plays a tone through the audio ring and checks what a sound device gets, at several rates. The first comment of each has the build command.
 
 ## Prepare the original XMB modules
 

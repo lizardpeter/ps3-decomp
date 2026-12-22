@@ -371,7 +371,7 @@ bool VshRsx::bind_surface(Surface &s) const
         const uint32_t row = static_cast<uint32_t>(columns) * s.format.bytes;
         const bool swizzle = (format >> 8 & 15) == 2;
         s.color[i].pitch = swizzle ? row : std::max(reg(table[i].pitch), row);
-        s.color[i].data = address ? guest_span(mem_, address,
+        s.color[i].data = address ? guest_span_shared(mem_, address,
             (rows - 1) * s.color[i].pitch + row, true) : nullptr;
         const uint32_t extra = reg(color_mask_mrt);
         s.color[i].mask = i ? (extra >> (i * 4) & 8 ? 1u : 0u) | (extra >> (i * 4) & 4 ? 2u : 0u)
@@ -385,7 +385,7 @@ bool VshRsx::bind_surface(Surface &s) const
         const uint32_t address = resolve(reg(dma_zeta) & 1, reg(offset_zeta));
         const uint32_t row = static_cast<uint32_t>(columns) * s.depth_bytes;
         s.depth.pitch = std::max(reg(pitch_zeta), row);
-        s.depth.data = address ? guest_span(mem_, address, (rows - 1) * s.depth.pitch + row, true) : nullptr;
+        s.depth.data = address ? guest_span_shared(mem_, address, (rows - 1) * s.depth.pitch + row, true) : nullptr;
     }
     s.columns = s.right;
     s.rows = s.bottom;
@@ -467,7 +467,7 @@ void VshRsx::end_primitive()
     size_t available = 0;
     const uint8_t *text = nullptr;
     for (size_t size = 16384; code && size >= 256 && !text; size /= 2)
-        if ((text = guest_span(mem_, code, size, false)))
+        if ((text = guest_span_shared(mem_, code, size, false)))
             available = size;
     if (!text)
         return;
@@ -1063,9 +1063,9 @@ void VshRsx::copy_buffer()
     before_access(out_start, out_size);
     std::vector<uint8_t> line(length);
     for (uint32_t y = 0; y < lines; ++y) {
-        const uint8_t *in = guest_span(mem_, from + static_cast<int64_t>(y) * in_pitch,
+        const uint8_t *in = guest_span_shared(mem_, from + static_cast<int64_t>(y) * in_pitch,
                                        (length - 1) * static_cast<size_t>(in_step) + 1, false);
-        uint8_t *out = guest_span(mem_, to + static_cast<int64_t>(y) * out_pitch,
+        uint8_t *out = guest_span_shared(mem_, to + static_cast<int64_t>(y) * out_pitch,
                                   (length - 1) * static_cast<size_t>(out_step) + 1, true);
         if (!in || !out)
             return;
@@ -1096,7 +1096,7 @@ void VshRsx::image_from_cpu(uint32_t index, uint32_t value)
         const uint32_t column = first + i;
         if (column >= std::min(out & 0xffff, in & 0xffff))
             break;
-        uint8_t *p = guest_span(mem_, line + column * bytes, bytes, true);
+        uint8_t *p = guest_span_shared(mem_, line + column * bytes, bytes, true);
         for (uint32_t b = 0; p && b < bytes; ++b)
             p[b] = static_cast<uint8_t>(value >> (24 - (i * bytes + b) * 8));
     }
@@ -1133,7 +1133,7 @@ void VshRsx::scaled_image()
     const auto texel = [&](int64_t x, int64_t y) {
         x = std::clamp<int64_t>(x, 0, in_width - 1);
         y = std::clamp<int64_t>(y, 0, in_height - 1);
-        return guest_span(mem_, from + static_cast<uint64_t>(y) * in_pitch + static_cast<uint64_t>(x) * in_bytes, in_bytes, false);
+        return guest_span_shared(mem_, from + static_cast<uint64_t>(y) * in_pitch + static_cast<uint64_t>(x) * in_bytes, in_bytes, false);
     };
     const uint64_t written = swizzle ? (uint64_t{1} << std::min(log_w + log_h, 24u)) * out_bytes
                                      : static_cast<uint64_t>(std::max(y1, 0)) * out_pitch;
@@ -1179,7 +1179,7 @@ void VshRsx::scaled_image()
                 index |= static_cast<uint32_t>(log_w > shared ? x >> shared : y >> shared) << shift;
                 position = static_cast<uint64_t>(index) * out_bytes;
             }
-            uint8_t *p = guest_span(mem_, to + position, out_bytes, true);
+            uint8_t *p = guest_span_shared(mem_, to + position, out_bytes, true);
             if (!p)
                 return;
             if (out_bytes == 4) put32(p, value);
@@ -1252,7 +1252,7 @@ void VshRsx::run_method(uint32_t m, uint32_t arg)
         const bool wide = !(reg(index_dma) >> 4 & 1);
         const uint32_t size = wide ? 4 : 2, count = (arg >> 24) + 1;
         const uint32_t base = resolve(reg(index_dma) & 1, reg(index_address));
-        const uint8_t *p = base ? guest_span(mem_, static_cast<uint64_t>(base) + static_cast<uint64_t>(arg & 0xffffff) * size,
+        const uint8_t *p = base ? guest_span_shared(mem_, static_cast<uint64_t>(base) + static_cast<uint64_t>(arg & 0xffffff) * size,
                                              static_cast<size_t>(count) * size, false) : nullptr;
         for (uint32_t i = 0; p && i < count; ++i)
             elements_.push_back(wide ? be32(p + i * 4) : be16(p + i * 2));
@@ -1333,7 +1333,7 @@ void VshRsx::on_flip(guest_image *mem, const lv2_boot *lv2, uint32_t buffer)
         lv2_ = lv2;
         vulkan_->flip(*this, address, pitch, fb_w, fb_h, wants_pixels || from ? fb.data() : nullptr);
     } else {
-        const uint8_t *data = guest_span(mem, address, static_cast<size_t>(fb_h - 1) * pitch + fb_w * 4, false);
+        const uint8_t *data = guest_span_shared(mem, address, static_cast<size_t>(fb_h - 1) * pitch + fb_w * 4, false);
         if (!data)
             return;
         for (uint32_t y = 0; y < fb_h; ++y)

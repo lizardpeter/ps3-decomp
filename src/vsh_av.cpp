@@ -16,9 +16,13 @@ enum Command : uint32_t {
     av_get_ksv_list = 0x00000005,
     av_enable_event = 0x00000006,
     av_disable_event = 0x00000007,
+    av_audio_mute = 0x00020002,
     av_hdmi_mode = 0x00040001,
     av_get_cec_config = 0x000a0002,
     video_get_hw_conf = 0x01000006,
+    audio_mode = 0x02000002,
+    audio_active = 0x02000004,
+    audio_inactive = 0x02000005,
     avb_param = 0x04000001,
 };
 
@@ -223,6 +227,23 @@ uint32_t VshAvManager::set_av_config(const uint8_t *data, size_t size, bool &hdm
     return status_success;
 }
 
+/* struct ps3av_pkt_audio_mode. Only linear PCM from the serial port is played. */
+void VshAvManager::set_audio_mode(const uint8_t *data, size_t size)
+{
+    static constexpr uint32_t rates[] = {0, 32000, 44100, 48000, 88200, 96000, 176400, 192000};
+    if (size < 40 || data[8] != port_hdmi_0)
+        return;
+    const uint32_t rate = load(data + 20, 4), bits = load(data + 24, 4);
+    if (rate >= 1 && rate <= 7)
+        audio_.rate = rates[rate];
+    audio_.sample_bytes = bits == 1 ? 2 : 4; /* 16 bits, or 20 and 24 */
+    for (uint32_t stream = 0; stream < 4; ++stream)
+        if (data[36 + stream]) {
+            audio_.stream = stream;
+            break;
+        }
+}
+
 void VshAvManager::send(const uint8_t *data, size_t size, std::vector<uint8_t> &rx)
 {
     for (size_t offset = 0; size - offset >= 8;) {
@@ -284,6 +305,21 @@ void VshAvManager::send(const uint8_t *data, size_t size, std::vector<uint8_t> &
         case video_get_hw_conf:
             append(body, 1, 4);
             reply(rx, command, status_success, body);
+            break;
+        case audio_mode:
+            set_audio_mode(in, length);
+            reply(rx, command, status_success);
+            break;
+        case audio_active:
+        case audio_inactive:
+            if (word & 1) /* HDMI 0 */
+                audio_.active = command == audio_active;
+            reply(rx, command, status_success);
+            break;
+        case av_audio_mute:
+            if (avport == port_hdmi_0)
+                audio_.muted = word & 0xffff;
+            reply(rx, command, status_success);
             break;
         case av_hdmi_mode: {
             /* Changing the HDMI mode restarts the link, so the TV replugs. */
