@@ -61,7 +61,7 @@ The host emulates the PS3 AV manager with an HDMI monitor attached, 1080p by def
 python tools/xregistry.py work/flash2/etc/xRegistry.sys --hdmi auto
 ```
 
-A new guest flash then shows Sony's Initial Setup at 1920x1080, followed by the health warning and the XMB. The network test in Initial Setup has no network to reach, so skip it with Circle. `PS3_VSH_DISPLAY=1080p|1080i|720p|480p` changes the best mode the monitor reports.
+A new guest flash then shows Sony's Initial Setup at 1920x1080, followed by the health warning and the XMB. The network test in Initial Setup sees only the emulated network (see [PlayStation Network](#playstation-network)); Circle skips it. `PS3_VSH_DISPLAY=1080p|1080i|720p|480p` changes the best mode the monitor reports.
 
 `tools/xregistry.py FILE` lists every setting, and `--set KEY=VALUE` changes an integer. It maintains the checksums that VSH verifies.
 
@@ -97,9 +97,33 @@ work/rsx-replay --compare-draws work/capture-300.rsxcap  # each draw by itself
 
 On the captured XMB screens, the frames differ by at most 6 of 255 steps, with 0.003% of channels more than 2 steps apart. Captures hold firmware data, so keep them in `work/`.
 
+### PlayStation Network
+
+VSH's own network code runs: DHCP, DNS, STUN, HTTPS, the ticket login and XMPP. It talks to a service of this project on the same machine, in `services/psn`, and **nothing is ever sent to Sony**. `src/vsh_net.cpp` is the whole network that the guest can see: a router, a name server that knows only the PlayStation domains, and the service. Any other name does not exist, and any other address cannot be reached.
+
+Make an account once, while VSH is not running, and then keep the service running next to VSH:
+
+```sh
+python3 -m pip install -r requirements.txt
+python3 services/psn/accounts.py add YourOnlineID --registry work/flash2/etc/xRegistry.sys
+python3 services/psn/server.py
+```
+
+`accounts.py` writes the account into the console user's settings, and VSH signs in by itself. The password is random and is worth nothing anywhere else. A second account (without `--registry`) can be a friend.
+
+What works: signing in, the profile and avatar, friends with their presence, friend requests, messages, the block list, and What's New. Put your own entries in `work/psn/news.json`: `[{"name": "Title", "text": "Description"}]`. Trophies, the Store, and online play are not there yet.
+
+The service makes its own certificates. VSH pins its root certificates, so the host puts the service's root in place of one of them, in memory only: its file, its digest and its name (`VshFs::trust_service`). Without `work/psn/ca.pem`, nothing is changed.
+
+- `PS3_VSH_PSN=ADDRESS[:OFFSET]` — where the service is. The default is `127.0.0.1:20000`: port 443 is 20443 on the host.
+- `PS3_VSH_PSN_CA=<FILE>` — its root certificate. The default is `work/psn/ca.pem`.
+- `PS3_VSH_NET_LOG=1` — log names, connections and packets. `server.py --trace` logs what each request holds.
+
+`python3 tests/psn_test.py` tests the service with two consoles of its own.
+
 ### Known limits
 
-There is no network. The web browser (`webbrowser_plugin`, `webrender_plugin`, `silk*`) is not translated, and neither are video chat, the video editor, PlayStation Store and the plugins that only games use. The log names such a module with `[PRX]`. VSH restarts the console when it cannot load a module that it needs, so choosing Internet Browser restarts the XMB. Speed on a real GPU has not been measured yet. Without drawing, the XMB runs at 40 to 55 frames per second on two slow cores, with sound. With a CPU Vulkan driver in place of the GPU, the same machine reaches about 5 frames per second at 1080p.
+The web browser (`webbrowser_plugin`, `webrender_plugin`, `silk*`) is not translated, and neither are video chat, the video editor, PlayStation Store and the plugins that only games use. The log names such a module with `[PRX]`. VSH restarts the console when it cannot load a module that it needs, so choosing Internet Browser restarts the XMB. Speed on a real GPU has not been measured yet. Without drawing, the XMB runs at 40 to 55 frames per second on two slow cores, with sound. With a CPU Vulkan driver in place of the GPU, the same machine reaches about 5 frames per second at 1080p.
 
 Closing the window counts as turning the console off. If the program is killed instead, VSH reports an improper shutdown at the next start and offers to restart. Restarting shuts VSH down, then starts the program again with the same command line.
 
