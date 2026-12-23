@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import struct
 import sys
+import zlib
 
 from vsh_audit import EXPORTS, Image, VSH_SHA256, libraries
 from vsh_modules import BOOT_UTILITY, BOOT_UTILITY_SHA256, boot_utility_layout, ds_relocations
@@ -829,6 +830,18 @@ KNOWN_PRX = {
     "game_indicator_plugin.elf": ("game_indicator_plugin", "/dev_flash/vsh/module/game_indicator_plugin.sprx",
         0x0aea0000, "1e1b04ae2b0525070d76563a4fdc51e2ac2a03daaf2b65453000b2d02bca642c",
         2000000),
+    "silk.elf": ("silk", "/dev_flash/vsh/module/silk.sprx",
+        0x01000000, "a8a554efdb5897cf575cfbdfe47ce1204a0398256d20b72f38f82d86e1d826d8",
+        2000000),
+    "silk_nas.elf": ("silk_nas", "/dev_flash/vsh/module/silk_nas.sprx",
+        0x01930000, "e52612a88911c0d536c787d08181ce0ac68d19401057cf8470782ae74dff2381",
+        2000000),
+    "silk_npflashplayer9.elf": ("silk_npflashplayer9", "/dev_flash/vsh/module/silk_npflashplayer9.sprx",
+        0x021f0000, "6bf331db024d5246ed9b7e96919ed77da77598183c57a6c8a40da117af5230fe",
+        2000000),
+    "silk_npflashplayer.elf": ("silk_npflashplayer", "/dev_flash/vsh/module/silk_npflashplayer.sprx",
+        0x027d0000, "32c875ae6ceaf04b4259ddd1c02067338deda2664890d31fef8ae6e44cb19290",
+        2000000),
     "ycon_manual_plugin.elf": ("ycon_manual_plugin", "/dev_flash/vsh/module/ycon_manual_plugin.sprx",
         0x0c070000, "e9fa76c55543916d0435198103209a5fbb96d2df65e5318d6e4d7af333b2134b",
         10000),
@@ -1157,12 +1170,29 @@ def jtable_targets(image, bctr_addr):
     return sorted(targets)
 
 
+class Marks:
+    """Which instructions have been seen: a set of addresses with one byte for each word."""
+
+    LIMIT = 0x10000000  # modules and VSH are below the heap
+
+    def __init__(self, ranges=()):
+        self.words = bytearray(self.LIMIT >> 2)
+        for start, end in ranges:
+            self.words[start >> 2:end >> 2] = b"\1" * ((end >> 2) - (start >> 2))
+
+    def add(self, address):
+        self.words[address >> 2] = 1
+
+    def __contains__(self, address):
+        return 0 <= address < self.LIMIT and self.words[address >> 2] != 0
+
+
 def discover_blocks(image, fixed_ranges, seeds, instruction_limit, walk_fixed=False):
-    fixed = {address for start, end in fixed_ranges for address in range(start, end, 4)}
+    fixed = Marks(fixed_ranges)
     leaders = set(seeds)
     pending = deque(seeds)
     discovered = {}
-    visited_fixed = set()
+    visited_fixed = Marks()
     while pending and len(discovered) < instruction_limit:
         address = pending.popleft()
         if address in discovered or address in visited_fixed:
@@ -1234,7 +1264,7 @@ def main():
                         help="include direct control flow of an additional guest entry")
     args = parser.parse_args()
     sys.path.insert(0, str((args.sdk / "tools").resolve()))
-    from ppu_lifter import PPULifter, disassemble_bytes
+    from ppu_lifter import LiftedFunction, PPULifter, disassemble_bytes
 
     class CheckedLifter(PPULifter):
         def _translate(self, insn, func):
@@ -1393,15 +1423,15 @@ def main():
             0x548998, 0x5489B8, 0x548D28, 0x548EF8, 0x548F6C, 0x0A2F30,
         }
         ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(late_boot_entries), 60000, walk_fixed=True)])
-        covered = {a for s, e in ranges for a in range(s, e, 4)}
+        covered = Marks(ranges)
         unresolved_vsh = sorted({
-            target for s, e in ranges if s < 0x08000000
+            target for s, e in ranges if s < 0x01000000
             for a in range(s, e, 4)
             for target in (branch_successors(a, vsh.u32s(a, 1)[0])[0],)
             if target is not None and target not in covered
         })
         ranges = sorted([*ranges, *discover_blocks(vsh, ranges, unresolved_vsh, 40000, walk_fixed=True)])
-        covered = {a for s, e in ranges for a in range(s, e, 4)}
+        covered = Marks(ranges)
         xreg_cont = sorted({
             e for s, e in ranges if 0x500000 <= s < 0x560000
             and e not in covered
@@ -1421,14 +1451,14 @@ def main():
             0x0BBD88, 0x0BBD90, 0x0BBD98, 0x0BBDAC, 0x0BBDB4,
         }
         ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(xreg_post_entries), 45000, walk_fixed=True)])
-        covered = {a for s, e in ranges for a in range(s, e, 4)}
+        covered = Marks(ranges)
         libc_cont = sorted({
             e for s, e in ranges if 0x090000 <= s < 0x0d0000
             and e not in covered
             and branch_successors(e - 4, vsh.u32s(e - 4, 1)[0])[1]
         })
         ranges = sorted([*ranges, *discover_blocks(vsh, ranges, libc_cont, 30000, walk_fixed=True)])
-        covered = {a for s, e in ranges for a in range(s, e, 4)}
+        covered = Marks(ranges)
         vsh_main_cont = sorted({0x0183AC} | {
             e for s, e in ranges if 0x010000 <= s < 0x040000
             and e not in covered
@@ -1561,7 +1591,7 @@ def main():
                     rest.add(code)
         np_entries |= rest
         ranges = sorted([*ranges, *discover_blocks(vsh, ranges, sorted(rest), 1000000, walk_fixed=True)])
-        covered = {a for s, e in ranges for a in range(s, e, 4)}
+        covered = Marks(ranges)
         all_cont = sorted({
             e for s, e in ranges
             if e not in covered
@@ -1590,19 +1620,30 @@ def main():
         np_entries = set()
     lifter = CheckedLifter()
     lifter.function_entries = {start for start, _ in ranges}
-    instructions = [
-        instruction
-        for start, end in ranges
-        for instruction in disassemble_bytes(image.read(start, end - start), start)
-    ]
-    lifter.spins = spin_branches(instructions)
-    by_address = {instruction.addr: instruction for instruction in instructions}
+    lifter.spins = set()
+    joined = []
+    for start, end in sorted(ranges):
+        if joined and start <= joined[-1][1]:
+            joined[-1][1] = max(joined[-1][1], end)
+        else:
+            joined.append([start, end])
+    for start, end in joined:
+        lifter.spins |= spin_branches(disassemble_bytes(image.read(start, end - start), start))
+
+    class Packed(LiftedFunction):
+        """A function whose C is kept compressed until it is written."""
+
+        @property
+        def body_lines(self):
+            return zlib.decompress(self.packed).decode().split("\n") if self.packed else []
 
     def lift(start, end):
-        function = lifter.lift_function(instructions, start, end)
-        last = by_address[end - 4]
-        _, follows, _ = branch_successors(last.addr, last.raw)
+        function = lifter.lift_function(disassemble_bytes(image.read(start, end - start), start), start, end)
+        _, follows, _ = branch_successors(end - 4, image.u32s(end - 4, 1)[0])
         function.fallthrough_to = end if follows else 0
+        lines = vars(function).pop("body_lines")
+        function.packed = zlib.compress("\n".join(lines).encode(), 1) if lines else b""
+        function.__class__ = Packed
 
     for start, end in ranges:
         lift(start, end)
@@ -1644,32 +1685,53 @@ def main():
         header,
         count=1,
     )
-    code = lifter.emit_source()
-    code = code.replace(
+
+    def adapt(code):
+        """The runtime's own memory access and stops, in place of the lifter's."""
+        code = code.replace(
+            'uint8_t* m = vm_base + (uint32_t)(ea & ~0xFULL); const uint8_t* s =',
+            'uint8_t* m = vm_host_ptr((uint32_t)(ea & ~0xFULL), 16, true); const uint8_t* s =',
+        )
+        code = code.replace(
+            'uint8_t* m = vm_base + (uint32_t)(ea & ~0xFULL);',
+            'uint8_t* m = vm_host_ptr((uint32_t)(ea & ~0xFULL), 16, false);',
+        )
+        code = code.replace(
+            'memset(vm_base + (uint32_t)ea, 0, 128);',
+            'memset(vm_host_ptr((uint32_t)ea, 128, true), 0, 128);',
+        )
+        return re.sub(
+            r"/\* missing continuation 0x([0-9A-F]+): halt \*/ return;",
+            r'vsh_aot_stop(ctx, 0x\1u, "unlifted continuation");',
+            code,
+        )
+
+    # The C of all functions is about 2 GB, so it is made one function at a time and kept compressed.
+    functions = lifter._emit_functions()
+    by_start = {function.start_addr: function for function in functions}
+    starts = sorted(by_start)
+    index = {address: i for i, address in enumerate(starts)}
+    preamble, buckets, rest = "\n".join(lifter._preamble_lines()), {}, None
+    for function in functions:
+        chunks = "\n".join(["", *lifter._function_def_lines(function, by_start, starts, index)]).split("\nvoid func_")
+        if rest is None:
+            preamble += chunks[0]
+        else:
+            rest += chunks[0]
+        for chunk in chunks[1:]:
+            if rest is not None:
+                buckets.setdefault(int(rest[10:18], 16) >> 18, []).append(zlib.compress(adapt(rest.strip()).encode(), 1))
+            rest = "void func_" + chunk
+    buckets.setdefault(int(rest[10:18], 16) >> 18, []).append(zlib.compress(adapt(rest.strip()).encode(), 1))
+    preamble = adapt(preamble.replace(
         '#include "ppu_recomp.h"',
         '#include "ppu_recomp.h"\n#include "vsh_aot.h"\n#include "vsh_prx.h"\n'
         'extern "C" [[noreturn]] void vsh_aot_stop(ppu_context*, uint64_t, const char*);\n'
         'extern "C" uint8_t* vm_host_ptr(uint64_t, size_t, bool);',
         1,
-    )
-    code = code.replace(
-        'uint8_t* m = vm_base + (uint32_t)(ea & ~0xFULL); const uint8_t* s =',
-        'uint8_t* m = vm_host_ptr((uint32_t)(ea & ~0xFULL), 16, true); const uint8_t* s =',
-    )
-    code = code.replace(
-        'uint8_t* m = vm_base + (uint32_t)(ea & ~0xFULL);',
-        'uint8_t* m = vm_host_ptr((uint32_t)(ea & ~0xFULL), 16, false);',
-    )
-    code = code.replace(
-        'memset(vm_base + (uint32_t)ea, 0, 128);',
-        'memset(vm_host_ptr((uint32_t)ea, 128, true), 0, 128);',
-    )
-    code = re.sub(
-        r"/\* missing continuation 0x([0-9A-F]+): halt \*/ return;",
-        r'vsh_aot_stop(ctx, 0x\1u, "unlifted continuation");',
-        code,
-    )
-    code += "\n" + "\n".join(
+    ))
+    table = "\n".join(lifter._table_lines())
+    table += "\n" + "\n".join(
         f'void func_{target:08X}(ppu_context* ctx) {{ '
         f'vsh_aot_stop(ctx, 0x{target:08x}u, "unlifted branch target"); }}'
         for target in missing
@@ -1679,10 +1741,10 @@ def main():
         f"UINT64_C(0x{fingerprint(image.read(start, end-start)):016x})}},"
         for start, end in vsh_ranges
     ]
-    code += '\nextern "C" bool vsh_aot_verify_image(guest_image* image) {\n'
-    code += '    static constexpr struct { uint32_t address, size; uint64_t hash; } ranges[] = {\n'
-    code += "\n".join(checks) + "\n    };\n"
-    code += (
+    table += '\nextern "C" bool vsh_aot_verify_image(guest_image* image) {\n'
+    table += '    static constexpr struct { uint32_t address, size; uint64_t hash; } ranges[] = {\n'
+    table += "\n".join(checks) + "\n    };\n"
+    table += (
         "    for (const auto &range : ranges)\n"
         "        if (!guest_match_code(image, range.address, range.size, range.hash))\n"
         "            return false;\n"
@@ -1696,36 +1758,22 @@ def main():
 
     shards_dir = args.output / "shards"
     shards_dir.mkdir(parents=True, exist_ok=True)
-    first_fn = code.find("\nvoid func_")
-    table_pos = code.find("\n/* Function table */\n")
-    preamble = code[:first_fn].replace('#include "ppu_recomp.h"', '#include "ppu_recomp_base.h"', 1)
-    funcs_blob = code[first_fn + 1:table_pos]
-    table_blob = code[table_pos + 1:]
-
-    buckets = {}
-    for idx_c, chunk in enumerate(funcs_blob.split("\nvoid func_")):
-        if idx_c > 0:
-            chunk = "void func_" + chunk
-        chunk = chunk.strip()
-        if not chunk or not chunk.startswith("void func_"):
-            continue
-        bucket = int(chunk[10:18], 16) >> 18
-        buckets.setdefault(bucket, []).append(chunk)
+    shard_preamble = preamble.replace('#include "ppu_recomp.h"', '#include "ppu_recomp_base.h"', 1)
 
     manifest = []
     fn_ref_re = re.compile(r'\bfunc_[0-9A-F]{8}\b')
     for bucket in sorted(buckets):
-        body = "\n\n".join(buckets[bucket]) + "\n"
+        body = "\n\n".join(zlib.decompress(chunk).decode() for chunk in buckets[bucket]) + "\n"
         refs = sorted(set(fn_ref_re.findall(body)))
         decls = "\n".join(f"void {r}(ppu_context* ctx);" for r in refs)
         if "vsh_aot_spin(ctx);" in body:
             decls += '\nextern "C" void vsh_aot_spin(ppu_context*);'
         shard_name = f"shard_{bucket:04x}.cpp"
-        shard_src = f"{preamble}\n{decls}\n\n{body}"
+        shard_src = f"{shard_preamble}\n{decls}\n\n{body}"
         lifter.write_if_changed(str(shards_dir / shard_name), shard_src)
         manifest.append(shard_name)
 
-    table_src = f'{code[:first_fn]}\n{table_blob}'
+    table_src = f'{preamble}\n{table}'
     lifter.write_if_changed(str(shards_dir / "shard_table.cpp"), table_src)
     manifest.append("shard_table.cpp")
     lifter.write_if_changed(str(shards_dir / "manifest.txt"), "\n".join(manifest) + "\n")

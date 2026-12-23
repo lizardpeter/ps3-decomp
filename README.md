@@ -115,7 +115,7 @@ What works: signing in, the profile and avatar, friends with their presence, fri
 
 The service also answers PlayStation Store with a catalogue of its own, in which nothing can be bought. The first question writes `work/psn/store.json` with invented samples: categories with a name, a text and items, and each item has a name, a text, a maker and a release date. The store's own screens (`newstore_plugin`) are what shows it; this has only been tested with the console that the test plays.
 
-Text chat rooms (`services/psn/chat.py`: Friends > Start New Chat) are served as VSH's code asks for them: making, finding, joining and leaving a room, its members and messages, and putting somebody out. They have only been tested with the simulated consoles in `tests/psn_test.py` so far, not in the XMB. Invitations travel as ordinary messages. The service signs its first answer with a key from your own `work/vsh.elf`; without that file there are no rooms.
+Text chat rooms (`services/psn/chat.py`: Friends > Start New Chat) are served as VSH's code asks for them: making, finding, joining and leaving a room, its members and messages, and putting somebody out. In the XMB, making a room and inviting a friend work; talking in one has only been tested with the simulated consoles in `tests/psn_test.py`. Invitations travel as ordinary messages. The service signs its first answer with a key from your own `work/vsh.elf`; without that file there are no rooms.
 
 The service keeps each account's trophies, and Sync with Server exchanges them with the console. The titles' names and pictures are in the games' own trophy files, which the service does not have, so a title that was never played on this console cannot be shown.
 
