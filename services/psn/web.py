@@ -7,6 +7,7 @@ import logging
 import re
 import urllib.parse
 
+import chat
 import community
 import feeds
 import store as shop
@@ -51,9 +52,10 @@ class Web:
     def __init__(self, store, key: bytes, document_key: bytes):
         self.store, self.key, self.document_key = store, key, document_key
 
-    async def connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    async def connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, first: bytes = b""):
         try:
-            while (request := await self.read(reader)) is not None:
+            while (request := await self.read(reader, first)) is not None:
+                first = b""
                 try:
                     reply = self.answer(request)
                 except Exception:  # one bad request must not stop the service
@@ -74,8 +76,8 @@ class Web:
             writer.close()
 
     @staticmethod
-    async def read(reader: asyncio.StreamReader) -> Request | None:
-        first = await reader.readline()
+    async def read(reader: asyncio.StreamReader, first: bytes = b"") -> Request | None:
+        first += await reader.readline()
         if not first.strip():
             return None
         method, target, _ = first.decode("latin-1").split(" ", 2)
@@ -100,7 +102,7 @@ class Web:
                 return Reply(200, b"ok")
         if reply := profile.answer(request, self.store, self.key):
             return Reply(*reply)
-        if document := trophies.status(request.path):
+        if document := trophies.status(request.path) or chat.status(request.path):
             return Reply(200, community.signed(document, self.document_key), "text/xml;charset=UTF-8")
         if ".community." in request.host:
             if reply := trophies.answer(request, self.store, self.key) or community.answer(request, self.store, self.key):
