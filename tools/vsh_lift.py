@@ -660,7 +660,7 @@ KNOWN_PRX = {
         20000),
     "faust_widget.elf": ("faust_widget", "/dev_flash/vsh/module/faust_widget.sprx",
         0x0f620000, "d2a41d6ea20d29327384067942b6acf1765036cc0f94c0fc1176c2940ca8bbfa",
-        400000),
+        2000000),
     "ycon_manual_plugin.elf": ("ycon_manual_plugin", "/dev_flash/vsh/module/ycon_manual_plugin.sprx",
         0x0c070000, "e9fa76c55543916d0435198103209a5fbb96d2df65e5318d6e4d7af333b2134b",
         10000),

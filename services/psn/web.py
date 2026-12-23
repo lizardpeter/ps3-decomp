@@ -88,6 +88,13 @@ class Web:
             return self.sign_in(request)
         if request.path.endswith("/ps3-updatelist.txt"):
             return Reply(200, update_list())
+        if request.path.startswith("/networktest/"):
+            # The connection test in Settings: is there an answer, and how fast do 2 MB arrive and some data leave?
+            name = request.path[len("/networktest/"):]
+            if name == "get_2m":
+                return Reply(200, bytes(2 << 20), "application/octet-stream")
+            if name in ("trial.txt", "post", "post_128"):
+                return Reply(200, b"ok")
         if ".community." in request.host:
             if reply := community.answer(request, self.store, self.key):
                 return Reply(*reply)
