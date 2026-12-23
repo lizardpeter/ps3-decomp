@@ -101,6 +101,9 @@ class Console:
 async def friends(state: Path, first: dict, second: dict, tickets: list[bytes]):
     one, two = [await Console.online(state, data) for data in tickets]
     a, b = community.jid(first), community.jid(second)
+    await one.quiet()
+    one.say("\n")
+    assert await one.quiet() == "\n"
     one.say(f"<presence to='{b}' type='subscribe'/>")
     assert f"from='{a}/ps3'" in await two.hear("type='subscribe'")
     await one.hear("ask='subscribe'")
@@ -159,6 +162,15 @@ def trophy_sync(state: Path, tickets: list[bytes]):
     assert [t.get("npcommid") for t in latest.iter("trophy")] == ["NPWR00002_00", "NPWR00001_00"]
 
 
+def search(state: Path):
+    def find(name: str) -> ET.Element:
+        body = f"<searchjid><online-id>{name}</online-id></searchjid>".encode()
+        return ET.fromstring(post(state, "getprof.us.np.community.playstation.net", "/basic_view/func/search_jid", body)[1])
+
+    assert find("second-player").findtext("jid") == "Second-Player@a1.us.np.playstation.net"
+    assert find("Nobody").get("result") == "1b"
+
+
 async def main():
     with tempfile.TemporaryDirectory() as name:
         state = Path(name)
@@ -200,6 +212,7 @@ async def main():
                 _, data = await asyncio.to_thread(post, state, host, path, ask(bad))
                 assert b'result="00"' not in data
             await asyncio.to_thread(trophy_sync, state, tickets)
+            await asyncio.to_thread(search, state)
             await friends(state, first, second, tickets)
         finally:
             server.terminate()

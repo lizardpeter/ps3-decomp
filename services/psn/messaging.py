@@ -105,6 +105,9 @@ class Hub:
     async def converse(self, session: Session, reader: asyncio.StreamReader):
         parser, depth, size = ET.XMLPullParser(("start", "end")), 0, 0
         while data := await reader.read(65536):
+            if data == b"\n":
+                # Sent every 40 s (0x1ce200). The console expects the same back (0x1cbfd0): it leaves after 120 s of silence.
+                session.send("\n")
             LOG.debug("messaging <- %r", data[:3000])
             size += len(data)
             if size > STANZA_LIMIT:

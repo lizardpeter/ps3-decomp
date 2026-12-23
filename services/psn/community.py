@@ -91,12 +91,18 @@ def answer(request, store, key: bytes) -> tuple[int, bytes, str] | None:
         account = store.by_online_id(request.path[8:-4])
         return (200, avatar(account["online_id"]), "image/png") if account else None
     call = request.path.rpartition("/")[2]
-    if call not in ("get_self_profile", "get_profile"):
+    if call not in ("get_self_profile", "get_profile", "search_jid"):
         return None
     try:
         root = ET.fromstring(request.body)
     except ET.ParseError:
         return 400, b"", "text/plain"
+    if call == "search_jid":  # an online ID that the user typed (0x214490); 1b is an ID that nobody has
+        account = store.by_online_id(root.findtext("online-id") or "")
+        found = ET.Element("searchjid", result="00" if account else "1b")
+        if account:
+            ET.SubElement(found, "jid").text = jid(account)
+        return 200, document(found), "text/xml;charset=UTF-8"
     if call == "get_self_profile":
         account = who(root, store, key)
     else:

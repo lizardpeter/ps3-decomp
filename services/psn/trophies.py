@@ -155,6 +155,10 @@ def status(path: str) -> bytes | None:
         root = ET.SubElement(top, "npfriend")
         ET.SubElement(root, "update", status="alive")
         ET.SubElement(root, "view", status="alive")
+    elif path.startswith("/np/resource/basic/") and path.endswith("_searchjid.xml"):
+        region = path.rpartition("/")[2].removesuffix("_searchjid.xml")
+        root = ET.SubElement(top, "searchjid")
+        ET.SubElement(root, "searchjid-fqdn").text = f"getprof.{region}.np.community.playstation.net"
     else:
         return None
     return document(top)
