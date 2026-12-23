@@ -1542,6 +1542,10 @@ extern "C" void lv2_syscall(ppu_context *ctx)
     case 831:
         ctx->gpr[3] = active->fs.truncate_path(active->memory, ctx->gpr[3], ctx->gpr[4]);
         break;
+    case 847:
+        ctx->gpr[3] = active->fs.truncate_path(active->memory, ctx->gpr[3], ctx->gpr[4], true);
+        std::printf("LV2 847 reserve %" PRIu64 " bytes: 0x%08" PRIx64 "\n", ctx->gpr[4], ctx->gpr[3]);
+        break;
     case 832:
         ctx->gpr[3] = active->fs.truncate_file(object, ctx->gpr[4]);
         break;

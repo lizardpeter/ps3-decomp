@@ -8,6 +8,7 @@ import re
 import urllib.parse
 
 import community
+import feeds
 import ticket
 
 LOG = logging.getLogger("psn")
@@ -89,6 +90,9 @@ class Web:
             return Reply(200, update_list())
         if ".community." in request.host:
             if reply := community.answer(request, self.store, self.key):
+                return Reply(*reply)
+        if request.path.startswith("/nsx/"):
+            if reply := feeds.answer(request, self.store.path.parent):
                 return Reply(*reply)
         return Reply(404)
 

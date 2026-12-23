@@ -211,12 +211,57 @@ try {
     return file_error(error.code());
 }
 
+/* Reads or writes at an offset, and leaves the position of the file alone. The request is {u32 class, u32 operation,
+ * u32 0, u32 0, u32 file, u32 buffer, u64 offset, u64 size}, and the answer {u32 result, u32 0, u64 bytes}. */
+uint32_t VshFs::transfer_at(guest_image *memory, uint32_t fd, bool write, uint64_t argument, uint64_t size)
+{
+    if (size != 0x38)
+        return invalid_argument;
+    if (!guest_span(memory, argument, size, true))
+        return bad_address;
+    auto *item = file(fd);
+    if (!item)
+        return bad_fd;
+    const int64_t position = host_tell(item->handle);
+    const uint64_t offset = guest_read(memory, argument + 0x18, 8);
+    if (position < 0 || offset > static_cast<uint64_t>(INT64_MAX))
+        return invalid_argument;
+    guest_write(memory, argument + 0x30, 8, 0);
+    uint32_t result = io_error;
+    if (!host_seek(item->handle, static_cast<int64_t>(offset), SEEK_SET)) {
+        const auto buffer = guest_read(memory, argument + 0x14, 4), bytes = guest_read(memory, argument + 0x20, 8);
+        result = write ? write_file(memory, fd, buffer, bytes, argument + 0x30) : read_file(memory, fd, buffer, bytes, argument + 0x30);
+    }
+    host_seek(item->handle, position, SEEK_SET);
+    guest_write(memory, argument + 0x28, 4, result);
+    return 0;
+}
+
 uint32_t VshFs::control(guest_image *memory, uint32_t fd, uint32_t operation, uint64_t argument,
                         uint64_t size)
 {
     std::printf("LV2 817 sys_fs_fcntl op 0x%08x\n", static_cast<unsigned>(operation));
-    if ((operation & 0xffffff00u) == 0x80000000u)
+    if (operation == 0x8000000a || operation == 0x8000000b)
+        return transfer_at(memory, fd, operation == 0x8000000b, argument, size);
+    if (operation >= 0x80000006 && operation <= 0x80000008) {
+        /* The file gets this size. The first two also reserve the disk space, and never make a file smaller. */
+        if (!guest_span(memory, argument, 8, false))
+            return bad_address;
+        const uint64_t wanted = guest_read(memory, argument, 8);
+        auto *item = file(fd);
+        if (!item)
+            return bad_fd;
+        std::error_code error;
+        if (operation != 0x80000008 && fs::file_size(item->host_path, error) >= wanted && !error)
+            return 0;
+        return truncate_file(fd, wanted);
+    }
+    if (operation == 0x80000004) /* once per boot, for no file */
         return 0;
+    if ((operation & 0xffffff00u) == 0x80000000u) {
+        std::printf("  This operation is not supported\n");
+        return not_supported;
+    }
     if (operation == 0xc0000002)
         return free_size(memory, argument, size);
     if (operation == 0xe0000017)
@@ -738,7 +783,7 @@ uint32_t VshFs::truncate_file(uint32_t fd, uint64_t size)
     return error ? file_error(error) : 0;
 }
 
-uint32_t VshFs::truncate_path(guest_image *memory, uint64_t address, uint64_t size)
+uint32_t VshFs::truncate_path(guest_image *memory, uint64_t address, uint64_t size, bool only_grow)
 try {
     std::string path;
     if (const auto result = read_guest_string(memory, address, path))
@@ -749,7 +794,10 @@ try {
     if (!resolved.writable)
         return access_denied;
     std::error_code error;
-    fs::resize_file(resolved.host, size, error);
+    if (only_grow && fs::file_size(resolved.host, error) >= size && !error)
+        return 0;
+    if (!error)
+        fs::resize_file(resolved.host, size, error);
     return error ? file_error(error) : 0;
 } catch (const fs::filesystem_error &error) {
     return file_error(error.code());

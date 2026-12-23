@@ -41,12 +41,14 @@ public:
     uint32_t lseek_file(guest_image *memory, uint32_t fd, int64_t offset, uint32_t whence,
                         uint64_t out);
     uint32_t truncate_file(uint32_t fd, uint64_t size);
-    uint32_t truncate_path(guest_image *memory, uint64_t address, uint64_t size);
+    /* `only_grow` is the call that reserves room for a file. */
+    uint32_t truncate_path(guest_image *memory, uint64_t address, uint64_t size, bool only_grow = false);
     uint32_t open_directory(guest_image *memory, uint64_t path, uint64_t out);
     uint32_t read_directory(guest_image *memory, uint32_t fd, uint64_t out, uint64_t count);
     uint32_t close_directory(uint32_t fd);
 
 private:
+    uint32_t transfer_at(guest_image *memory, uint32_t fd, bool write, uint64_t argument, uint64_t size);
     uint32_t allocate_area(guest_image *memory, uint64_t argument, uint64_t size) const;
     uint32_t free_size(guest_image *memory, uint64_t argument, uint64_t size) const;
     struct Entry {
