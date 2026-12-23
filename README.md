@@ -113,6 +113,8 @@ python3 services/psn/server.py
 
 What works: signing in, the profile and avatar, friends with their presence, friend requests, messages, the block list, trophies, What's New, and the Internet Connection Test. Put your own entries in `work/psn/news.json`: `[{"name": "Title", "text": "Description"}]`. The Store and online play are not there yet.
 
+Text chat rooms (`services/psn/chat.py`: Friends > Start New Chat) are served as VSH's code asks for them: making, finding, joining and leaving a room, its members and messages, and putting somebody out. They have only been tested with the simulated consoles in `tests/psn_test.py` so far, not in the XMB. Invitations travel as ordinary messages. The service signs its first answer with a key from your own `work/vsh.elf`; without that file there are no rooms.
+
 The service keeps each account's trophies, and Sync with Server exchanges them with the console. The titles' names and pictures are in the games' own trophy files, which the service does not have, so a title that was never played on this console cannot be shown.
 
 The service makes its own certificates. VSH pins its root certificates, so the host puts the service's root in place of one of them, in memory only: its file, its digest and its name (`VshFs::trust_service`). Without `work/psn/ca.pem`, nothing is changed.
@@ -121,7 +123,7 @@ The service makes its own certificates. VSH pins its root certificates, so the h
 - `PS3_VSH_PSN_CA=<FILE>` — its root certificate. The default is `work/psn/ca.pem`.
 - `PS3_VSH_NET_LOG=1` — log names, connections and packets. `server.py --trace` logs what each request holds.
 
-`python3 tests/psn_test.py` tests the service with two consoles of its own.
+`python3 tests/psn_test.py` tests the service with consoles of its own.
 
 ### Known limits
 

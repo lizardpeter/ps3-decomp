@@ -20,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import accounts  # noqa: E402
+import chat  # noqa: E402
 import messaging  # noqa: E402
 import stun  # noqa: E402
 import tls  # noqa: E402
@@ -46,8 +47,19 @@ async def serve(args):
         await loop.create_datagram_endpoint(lambda port=port: stun.Stun(port), local_addr=(args.host, port + args.port_offset))
     site = web.Web(store, key, authority.document_key)
     hub = messaging.Hub(store, key)
-    chat = authority.server("a1.us.np.communication.playstation.net")
-    for port, handler, secure in ((80, site.connection, None), (443, site.connection, context), (5223, hub.connection, chat)):
+    rooms = chat.Rooms(key, args.state)
+
+    async def shared(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        """The chat logs in at the web's port, with a packet that starts with 0x11."""
+        try:
+            first = await reader.read(1)
+        except OSError:
+            first = b""
+        await (rooms if first == b"\x11" else site).connection(reader, writer, first)
+
+    friends = authority.server("a1.us.np.communication.playstation.net")
+    for port, handler, secure in ((80, site.connection, None), (443, shared, context), (5223, hub.connection, friends),
+                                  (chat.PORT, rooms.connection, None)):
         await asyncio.start_server(handler, args.host, port + args.port_offset, ssl=secure)
     LOG.info("listening on %s, ports + %d, %d accounts", args.host, args.port_offset, len(store.items))
     await asyncio.Event().wait()
