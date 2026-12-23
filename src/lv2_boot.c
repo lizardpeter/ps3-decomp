@@ -1139,6 +1139,17 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         *container = (struct lv2_memory_container){0}; /* its place stays, as allocations point into the array */
         return 0;
     }
+    case 343: { /* 0x8000000000077e0c */
+        puts(" sys_memory_container_get_size");
+        const struct lv2_memory_container *container = lv2_boot_get_container(lv2, (uint32_t)args[1]);
+        if (!container)
+            return CELL_ESRCH;
+        if (!guest_span(memory, args[0], 8, true))
+            return CELL_EFAULT;
+        guest_write(memory, args[0], 4, container->size);
+        guest_write(memory, args[0] + 4, 4, container->size - container->allocated);
+        return 0;
+    }
     case 352:
         puts(" sys_memory_get_user_memory_size");
         if (!guest_span(memory, args[0], 8, true))

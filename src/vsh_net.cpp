@@ -702,7 +702,9 @@ VshNet::Result VshNet::poll(uint64_t list, int32_t count, int32_t milliseconds, 
 
 VshNet::Result VshNet::select(const uint64_t *args, bool expired)
 {
-    const uint32_t count = std::min<uint32_t>(static_cast<uint32_t>(args[0]), 1024), words = (count + 31) / 32;
+    const uint32_t count = static_cast<uint32_t>(args[0]), words = (count + 31) / 32;
+    if (count - 1 >= 1024) /* also none (0x12364c): VSH asks about socket -1 while it has no connection */
+        return {fail(error_invalid), false, 0};
     std::array<std::array<uint32_t, 32>, 3> wanted{}, result{};
     for (size_t set = 0; set < 3; ++set)
         for (uint32_t word = 0; args[1 + set] && word < words; ++word) {
