@@ -76,9 +76,7 @@ def main():
     shard_objdir = objdir / "shards"
     shard_objdir.mkdir(exist_ok=True)
     base_hdr = output / "ppu_recomp_base.h"
-    full_hdr = output / "ppu_recomp.h"
     base_mtime = base_hdr.stat().st_mtime
-    full_mtime = full_hdr.stat().st_mtime
     shard_names = [line.strip() for line in (shards_dir / "manifest.txt").read_text().splitlines() if line.strip()]
     shard_objs = []
     compile_jobs = []
@@ -86,10 +84,9 @@ def main():
         src = shards_dir / name
         obj = shard_objdir / (Path(name).stem + ".o")
         shard_objs.append(str(obj))
-        hdr_mtime = full_mtime if name == "shard_table.cpp" else base_mtime
         if (not obj.exists()
                 or obj.stat().st_mtime < src.stat().st_mtime
-                or obj.stat().st_mtime < hdr_mtime):
+                or obj.stat().st_mtime < base_mtime):
             compile_jobs.append((src, obj))
 
     if compile_jobs:

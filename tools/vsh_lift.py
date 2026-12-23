@@ -1730,8 +1730,7 @@ def main():
         'extern "C" uint8_t* vm_host_ptr(uint64_t, size_t, bool);',
         1,
     ))
-    table = "\n".join(lifter._table_lines())
-    table += "\n" + "\n".join(
+    table = "\n".join(
         f'void func_{target:08X}(ppu_context* ctx) {{ '
         f'vsh_aot_stop(ctx, 0x{target:08x}u, "unlifted branch target"); }}'
         for target in missing
@@ -1751,7 +1750,6 @@ def main():
         "    return true;\n}\n"
     )
     args.output.mkdir(parents=True, exist_ok=True)
-    lifter.write_if_changed(str(args.output / "ppu_recomp.h"), header)
     hdr_split = header.find("\nvoid func_")
     header_base = header[:hdr_split] + "\n" if hdr_split != -1 else header
     lifter.write_if_changed(str(args.output / "ppu_recomp_base.h"), header_base)
@@ -1773,7 +1771,24 @@ def main():
         lifter.write_if_changed(str(shards_dir / shard_name), shard_src)
         manifest.append(shard_name)
 
-    table_src = f'{preamble}\n{table}'
+    # Every function's address, for calls through pointers, in parts that a compiler can hold.
+    parts = {}
+    for function in functions:
+        parts.setdefault(function.start_addr >> 21, []).append(function)
+    listed = "\n".join(f"extern const vsh_function vsh_functions_{part:02x}[];" for part in sorted(parts))
+    for part in sorted(parts):
+        entries = "\n".join(f"void {f.name}(ppu_context*);" for f in parts[part]), "\n".join(
+            f"    {{0x{f.start_addr:08x}u, {f.name}}}," for f in parts[part])
+        table_name = f"table_{part:02x}.cpp"
+        lifter.write_if_changed(str(shards_dir / table_name), (
+            f'#include "ppu_recomp_base.h"\n#include "vsh_aot.h"\n\n{entries[0]}\n\n'
+            f"extern const vsh_function vsh_functions_{part:02x}[];\n"
+            f"const vsh_function vsh_functions_{part:02x}[] = {{\n{entries[1]}\n    {{0, nullptr}},\n}};\n"))
+        manifest.append(table_name)
+    table_src = (f"{shard_preamble}\n{listed}\n"
+                 "extern const vsh_function *const vsh_function_tables[];\n"
+                 "const vsh_function *const vsh_function_tables[] = {\n"
+                 + "".join(f"    vsh_functions_{part:02x},\n" for part in sorted(parts)) + f"    nullptr,\n}};\n\n{table}")
     lifter.write_if_changed(str(shards_dir / "shard_table.cpp"), table_src)
     manifest.append("shard_table.cpp")
     lifter.write_if_changed(str(shards_dir / "manifest.txt"), "\n".join(manifest) + "\n")
