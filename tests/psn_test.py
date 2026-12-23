@@ -138,6 +138,16 @@ async def friends(state: Path, first: dict, second: dict, tickets: list[bytes]):
     assert "blocked" not in await two.quiet()
     two.say("<iq type='get' id='q'><query xmlns='jabber:iq:privacy'><list name='block'/></query></iq>")
     assert a in await two.hear("</iq>")
+    # The Block List's own menu changes one player at a time.
+    change = "<iq type='set' id='{}'><query xmlns='http://playstation.net/np/rt/iq/privacy'><list name='block'>{}</list></query></iq>"
+    two.say(change.format("s", f"<item value='{a}' type='jid' action='remove'/>"))
+    assert "type='result'" in await two.hear("id='s'")
+    one.say(f"<message to='{b}' id='4'><body>welcome back</body></message>")
+    await two.hear("welcome back")
+    two.say(change.format("t", f"<item value='{a}' type='jid' action='deny' order='1'/>"))
+    assert "type='result'" in await two.hear("id='t'")
+    one.say(f"<message to='{b}' id='5'><body>blocked again</body></message>")
+    assert "blocked again" not in await two.quiet()
 
     one.say(f"<iq type='set' id='r'><query xmlns='jabber:iq:roster'><item jid='{b}' subscription='remove'/></query></iq>")
     await two.hear("subscription='remove'")
@@ -229,7 +239,7 @@ def shop(state: Path, account: dict):
     places = entries(ask("getCountries"), 0x5b, 0xf)[0]
     assert b"us\0" in [place[:3] for place in places]
     for place in places:
-        assert struct.unpack_from(">I", place, 7)[0] == 1 and entries(place[11:], 0x5c) and entries(place[11:], 0x9b, 0x47)
+        assert struct.unpack_from(">I", place, 7)[0] == 1 and entries(place[11:], 0x5c)[0] == [b"en\0"] and entries(place[11:], 0x9b, 0x47)
     ask("crSess", 0x12, username=account["login"], password="wrong")
     opened = ask("crSess", version="1", username=account["login"], password=account["password"], consoleId="0")
     who, order = find(opened, 0x5e, 0x3c), struct.unpack_from(">15I", find(opened, 0x5f, 0x3c))
@@ -283,6 +293,108 @@ def shop(state: Path, account: dict):
     assert page("PN.P3.US-PN.P3.GAME.US")[2] == 3
 
 
+def tlv(data: bytes, kind: int, nth: int = 0) -> bytes:
+    """One part of a native reply, found the way regcam_plugin.sprx does it."""
+    while data:
+        found, length = struct.unpack_from(">HH", data)
+        inside, data = data[4:4 + length], data[4 + length:]
+        assert len(inside) == length
+        if found == 1 and struct.unpack_from(">H", inside)[0] == kind:
+            count, inside = struct.unpack_from(">H", inside, 2)[0], inside[4:]
+            for _ in range(nth):
+                inside = inside[4 + struct.unpack_from(">H", inside, 2)[0]:]
+            return tlv(inside, kind) if nth < count else b""
+        if found == kind:
+            return inside
+    raise AssertionError(hex(kind))
+
+
+def profiles(state: Path, first: dict, tickets: list[bytes]):
+    getprof, update = "getprof.us.np.community.playstation.net", "profile.us.np.community.playstation.net"
+
+    def call(host: str, path: str, inside: str, data: bytes | None = tickets[0], root: str = "profile", tag: str = "ticket") -> ET.Element:
+        proof = f"<{tag}>{base64.b64encode(data).decode()}</{tag}>" if data is not None else ""
+        reply, answer = post(state, host, path, f"<{root} platform='ps3' sv='4.93'>{proof}{inside}</{root}>".encode())
+        assert reply.status == 200, path
+        return ET.fromstring(answer)
+
+    def get(path: str) -> tuple[int, bytes]:
+        link = http.client.HTTPConnection("127.0.0.1", 80 + OFFSET, timeout=10)
+        link.request("GET", path, headers={"Host": "static-resource.np.community.playstation.net"})
+        reply = link.getresponse()
+        return reply.status, reply.read()
+
+    # The lists: first one entry, to learn how many there are, and then all.
+    path = "/basic_view/func/get_avatar_category_list"
+    one = call(getprof, path, "<start>1</start><max>1</max><lang>1</lang>", None)
+    assert len(one.findall("list/category")) == 1 and int(one.findtext("categories")) == 4
+    every = call(getprof, path, "<start>1</start><max>4</max><lang>1</lang>", None).findall("list/category")
+    assert [c.get("id") for c in every] == ["1", "2", "3", "4"] and all(c.text and c.get("avatars") == "16" for c in every)
+    path = "/basic_view/func/get_avatar_list"
+    shown = call(getprof, path, "<start>9</start><max>64</max><avatar category='2' size='m'/>", None)
+    urls = shown.findall("list/avatarurl")
+    assert shown.findtext("avatars") == "16" and [u.get("id") for u in urls] == [str(n) for n in range(209, 217)]
+    assert all(len(u.text) < 128 for u in urls)
+    status, picture = get(urls[0].text.removeprefix("http://static-resource.np.community.playstation.net"))
+    assert status == 200 and picture[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack_from(">II", picture, 16) == (128, 128)
+    assert get("/avatar/l/999.png")[0] == 404 and get("/avatar/FirstPlayer.png")[0] == 200
+    assert call(getprof, "/basic_view/sec/get_available_avatar_list", "<start>1</start><max>1</max>", None).findtext("avatars") == "0"
+
+    path = "/basic_update/sec/update_self_profile"
+    changed = call(update, path, "<env>np</env><onlinename>Peter &amp; co</onlinename><language1>1</language1><language2>4</language2>"
+                   "<language3/><aboutme>I like &lt;chess&gt;</aboutme><avatar size='l' id='203'/><ucbgp>00000002ff8040c0</ucbgp>")
+    assert changed.get("result") == "00" and changed.find("avatarurl").get("id") == "203"
+    # Each change leaves the rest alone, and mistakes change nothing.
+    assert call(update, path, "<avatar size='l'/><ucbgp>0000000200000001</ucbgp>").get("result") == "00"
+    assert call(update, path, f"<aboutme>{'x' * 64}</aboutme><avatar size='l'/>").get("result") == "21"
+    assert call(update, path, "<onlinename> </onlinename><avatar size='l'/>").get("result") == "1f"
+    assert call(update, path, "<avatar size='l' id='999'/>").get("result") == "01"
+    assert call(update, path, "<aboutme>forged</aboutme>", b"A" * 40).get("result") == "01"
+    seen = call(getprof, "/basic_view/func/get_profile", "<jid>FirstPlayer@a1.us.np.playstation.net</jid><avatar size='l'/>", None)
+    assert seen.findtext("onlinename") == "Peter & co" and seen.findtext("aboutme") == "I like <chess>"
+    assert [seen.findtext(f"language{n}") for n in (1, 2, 3)] == ["1", "4", ""] and seen.findtext("ucbgp") == "0000000200000001"
+    assert seen.findtext("avatarurl").endswith("/avatar/l/203.png")
+    call(update, "/basic_update/sec/update_self_avatar", "<ticketjid>x</ticketjid><avatar size='l' id='101'/>", tag="avatarticket")
+    assert call(getprof, "/basic_view/sec/get_self_profile", "").findtext("avatarurl").endswith("/avatar/l/101.png")
+
+    def settings(inside: str, name: str = "get") -> list[tuple[str, str]]:
+        out = call(f"friend-list-{'view' if name == 'get' else 'update.ww'}.np.communication.playstation.net",
+                   f"/friend_list/sec/{name}_message_setting", inside, root="message-setting")
+        assert out.get("result") == "00"
+        return [(s.get("type"), s.text) for s in out.findall("setting")]
+
+    assert settings("<setting type='11'/><setting type='10'/>") == [("11", "99"), ("10", "99")]
+    settings("<setting type='11'>1</setting>", "set")
+    assert settings("<setting type='11'/><setting type='10'/>") == [("11", "1"), ("10", "99")]
+
+    # Account Management
+    def native(call: str, **form: str) -> bytes:
+        reply, data = post(state, "native-ps3.np.ac.playstation.net", f"/native/cam/{call}.action", urllib.parse.urlencode(form).encode())
+        assert reply.status == 200 and len(data) >= 4
+        return data
+
+    assert native("authenticate", version="25", username=first["login"], password="wrong", consoleId="0") == b"\0\x14\0\0"
+    data = native("authenticate", version="25", username=first["login"], password=first["password"], consoleId="0")
+    assert data[1] == 0
+    who = tlv(data[4:], 0x5e)
+    assert struct.unpack_from(">Q", who)[0] == first["account_id"] and who[8:25].rstrip(b"\0") == b"FirstPlayer"
+    assert who[0x19:0x1c] == b"us\0" and struct.unpack_from(">I", who, 0x22)[0] == 1
+    assert tlv(who[0x38:], 0x5d) == first["login"].encode() + b"\0" and len(tlv(data[4:], 0x5f)) == 60
+    wallet = tlv(data[4:], 0x16)
+    assert wallet[:4] == b"USD\0" and tlv(wallet[0x1e:], 0x7d) == b".\0" and tlv(wallet[0x1e:], 0x7e) == b",\0"
+    country = tlv(native("getCountries", version="25")[4:], 0x5b)
+    assert country[:3] == b"us\0" and tlv(country[11:], 0x5c) == b"en\0"
+    assert native("delSess") == bytes(4)
+
+    # What the console reports by itself
+    for name, tag in (("update_ptl", "userplaytime"), ("update_ci", "consoleinfo"), ("update_mi", "mediainfo")):
+        done = call("updptl.us.np.community.playstation.net", f"/basic_update/sec/{name}", "<list/>", root=tag)
+        assert done.tag == tag and done.get("result") == "00"
+    status, manifest = get("/adproxy/getmanifest?aid=1&cc=us")
+    assert status == 200 and ET.fromstring(manifest).find("spc") is not None and not list(ET.fromstring(manifest).iter("mtrl"))
+    assert get("/netstart/ps3?ver=4.93") == (200, b"") and get("/cdn/video/US/g")[0] == 403
+
+
 async def main():
     with tempfile.TemporaryDirectory() as name:
         state = Path(name)
@@ -326,6 +438,7 @@ async def main():
             await asyncio.to_thread(trophy_sync, state, tickets)
             await asyncio.to_thread(search, state)
             await asyncio.to_thread(shop, state, first)
+            await asyncio.to_thread(profiles, state, first, tickets)
             await friends(state, first, second, tickets)
         finally:
             server.terminate()

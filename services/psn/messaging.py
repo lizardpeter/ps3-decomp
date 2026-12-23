@@ -21,6 +21,7 @@ SASL, BIND = "urn:ietf:params:xml:ns:xmpp-sasl", "urn:ietf:params:xml:ns:xmpp-bi
 SESSION = "urn:ietf:params:xml:ns:xmpp-session"
 ROSTER, PRIVACY, STANZAS = "jabber:iq:roster", "jabber:iq:privacy", "urn:ietf:params:xml:ns:xmpp-stanzas"
 MECHANISM = "NP-TICKET-AUTH"
+PRIVACY_CHANGE = "http://playstation.net/np/rt/iq/privacy"
 STANZA_LIMIT = 1 << 20
 STORED_LIMIT = 100
 
@@ -158,7 +159,8 @@ class Hub:
             self.route(session, element)
             return
         handlers = {(BIND, "set"): self.bind, (SESSION, "set"): self.begin, (ROSTER, "get"): self.roster, (ROSTER, "set"): self.change_roster,
-                    (PRIVACY, "get"): self.privacy, (PRIVACY, "set"): self.change_privacy}
+                    (PRIVACY, "get"): self.privacy, (PRIVACY, "set"): self.change_privacy,
+                    (PRIVACY_CHANGE, "set"): self.change_blocked}
         namespace = child.tag[1:].partition("}")[0] if child is not None else ""
         handler = handlers.get((namespace, kind))
         reply = ET.Element(f"{{{CLIENT}}}iq", type="result", id=element.get("id", ""))
@@ -255,6 +257,19 @@ class Hub:
         if entries is not None:
             names = [item.get("value", "").partition("@")[0] for item in entries if item.get("action") == "deny"]
             self.store.change(session.account["online_id"], blocked=[n for n in names if self.store.by_online_id(n)])
+
+    def change_blocked(self, session: Session, child: ET.Element):
+        """The Block List's menu names only the player that it adds or removes (0x1bc7ec)."""
+        mine = session.account["online_id"]
+        blocked = list(self.store.by_online_id(mine).get("blocked", []))
+        for item in child.iter(f"{{{PRIVACY_CHANGE}}}item"):
+            other = self.store.by_online_id(item.get("value", "").partition("@")[0])
+            if not other:
+                continue
+            blocked = [name for name in blocked if name.lower() != other["online_id"].lower()]
+            if item.get("action") == "deny":
+                blocked.append(other["online_id"])
+        self.store.change(mine, blocked=blocked)
 
     # Presence
 

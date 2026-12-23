@@ -184,9 +184,11 @@ def session(account: dict) -> bytes:
 
 
 def countries(store) -> bytes:
-    """Where there is a store (0x26bd8): the countries of this service's accounts, with games only."""
+    """Where there is a store (0x26bd8): the countries of this service's accounts, with games only. Account Management
+    asks too, and takes the languages from it (0xd9208 in regcam_plugin)."""
+    languages = several(0x5c, [text(0x5c, "en")[4:]])
     regions = sorted({item["region"].lower() for item in store.items.values()} | {"us"})
-    return success(several(0x5b, [fixed(r, 3) + struct.pack(">II", 0, 1) + several(0x5c, []) + several(0x9b, []) for r in regions]))
+    return success(several(0x5b, [fixed(r, 3) + struct.pack(">II", 0, 1) + languages + several(0x9b, []) for r in regions]))
 
 
 def cut(entries: list[bytes], form: dict[str, str], kind: int) -> bytes:
@@ -291,7 +293,7 @@ def picture(seed: int, size: int = 240) -> bytes:
 def answer(request, store) -> tuple[int, bytes, str] | None:
     if found := re.fullmatch(r"/native/(\w+)/(\w+)\.action", request.path):
         # Only the store's own calls: accounts are made with accounts.py.
-        body = call(found[2], request.form(), store) if found[1] == "store" else failure(REFUSED)
+        body = call(found[2], request.form(), store) if found[1] == "store" or found[2] == "getCountries" else failure(REFUSED)
         return 200, body, "application/octet-stream"
     if found := re.fullmatch(r"/nsx/store/([0-9a-f]{8})\.png", request.path):
         return 200, picture(int(found[1], 16)), "image/png"
