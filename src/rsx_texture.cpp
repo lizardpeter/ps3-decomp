@@ -143,6 +143,18 @@ uint64_t hash_bytes(const uint8_t *data, size_t size)
 {
     uint64_t h = size * 0x9e3779b97f4a7c15ull;
     size_t i = 0;
+    /* Four lanes at once: the CPU can run their multiplications side by side. */
+    uint64_t lanes[4] = {h, h + 1, h + 2, h + 3};
+    for (; i + 32 <= size; i += 32) {
+        uint64_t v[4];
+        std::memcpy(v, data + i, 32);
+        for (int lane = 0; lane < 4; ++lane) {
+            lanes[lane] = (lanes[lane] ^ v[lane]) * 0xff51afd7ed558ccdull;
+            lanes[lane] ^= lanes[lane] >> 32;
+        }
+    }
+    for (const uint64_t lane : lanes)
+        h = (h ^ lane) * 0xff51afd7ed558ccdull, h ^= h >> 32;
     for (; i + 8 <= size; i += 8) {
         uint64_t v;
         std::memcpy(&v, data + i, 8);
@@ -342,7 +354,7 @@ TextureLayout texture_layout(const uint32_t regs[8], uint32_t control3)
 }
 
 void TextureCache::bind(guest_image *memory, uint32_t address, const uint32_t regs[8], uint32_t control3,
-                        Texture &out, bool tracked)
+                        Texture &out, bool tracked, bool contents)
 {
     out.kind = Texture::Kind::none;
     out.levels.clear();
@@ -397,8 +409,33 @@ void TextureCache::bind(guest_image *memory, uint32_t address, const uint32_t re
     const auto refresh = [&](Entry &entry) {
         if (entry.known && entry.frame == frame_ && entry.epoch == epoch_ && !(tracked && span <= 65536))
             return true;
-        const uint64_t hash = hash_bytes(data, span);
+        /* A large picture that has not changed for half a second is checked one part per frame, and in full when
+         * that part differs. Reading 8 MB each frame costs more than all drawing. */
+        const size_t part = span / entry.parts.size();
+        if (tracked && span >= 1 << 20 && entry.known) {
+            const size_t i = frame_ % entry.parts.size();
+            if (entry.frame == frame_ && entry.steady >= 30)
+                return true;
+            if (entry.steady >= 30 && hash_bytes(data + i * part, i + 1 < entry.parts.size() ? part : span - i * part) == entry.parts[i]) {
+                entry.frame = frame_;
+                return true;
+            }
+        }
+        uint64_t hash = 0;
+        if (tracked && span >= 1 << 20) {
+            for (size_t i = 0; i < entry.parts.size(); ++i) {
+                entry.parts[i] = hash_bytes(data + i * part, i + 1 < entry.parts.size() ? part : span - i * part);
+                hash = (hash ^ entry.parts[i]) * 0x9e3779b97f4a7c15ull;
+                hash ^= hash >> 29;
+            }
+        } else {
+            hash = hash_bytes(data, span);
+        }
         const bool same = entry.known && entry.hash == hash;
+        if (!same)
+            entry.steady = 0;
+        else if (entry.frame != frame_)
+            ++entry.steady;
         entry.known = true;
         entry.hash = hash;
         entry.frame = frame_;
@@ -413,7 +450,7 @@ void TextureCache::bind(guest_image *memory, uint32_t address, const uint32_t re
                  : format == half4 ? Texture::Kind::half4 : Texture::Kind::float4;
         for (const auto &s : sources)
             out.levels.push_back({data + s.offset, s.width, s.height, s.pitch});
-        if (tracked) {
+        if (tracked && contents) {
             Entry &entry = entries_[key];
             refresh(entry);
             out.hash = entry.hash;
@@ -424,6 +461,12 @@ void TextureCache::bind(guest_image *memory, uint32_t address, const uint32_t re
     const bool to_float = format == half4 || format == float4 || format == x32_float
                        || format == y16_x16_float || format == x16 || format == y16_x16;
     const uint32_t cell_out = to_float ? 16 : 4;
+    if (!contents) {
+        out.kind = to_float ? Texture::Kind::float4 : Texture::Kind::decoded;
+        for (const auto &s : sources)
+            out.levels.push_back({nullptr, s.width, s.height, s.width * cell_out});
+        return;
+    }
     Entry &entry = entries_[key];
     const bool fresh = refresh(entry) && entry.data;
     out.hash = entry.hash;

@@ -4,6 +4,7 @@
 #include "guest_image.h"
 #include "rsx_shader.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
@@ -75,9 +76,10 @@ public:
  * and float surfaces are sampled in place, so render targets need no copy. */
 class TextureCache {
 public:
-    /* tracked also hashes textures that are sampled in place, for callers that keep copies. */
+    /* tracked also hashes textures that are sampled in place, for callers that keep copies. Without contents, only the
+     * description is filled in, for a picture that is somewhere else already. */
     void bind(guest_image *memory, uint32_t address, const uint32_t regs[8], uint32_t control3,
-              Texture &out, bool tracked = false);
+              Texture &out, bool tracked = false, bool contents = true);
     void begin_frame() { ++frame_; }
     /* A guest range was written by the GPU, so decoded copies must be checked again. */
     void written() { ++epoch_; }
@@ -88,6 +90,9 @@ private:
         uint64_t hash{};
         uint32_t frame{}, epoch{};
         bool known{};
+        /* For large ones: a hash of every sixteenth part, and for how many frames nothing changed. */
+        std::array<uint64_t, 16> parts{};
+        uint32_t steady{};
     };
     std::unordered_map<uint64_t, Entry> entries_;
     uint32_t frame_{}, epoch_{};

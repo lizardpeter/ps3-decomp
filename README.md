@@ -158,6 +158,7 @@ Useful headless / debugging environment variables:
 - `PS3_VSH_LOG=all` — log every system call. Normally only the first 200 of each kind are.
 - `PS3_VSH_FAST_RENDER=1` — with `PS3_VSH_DUMP_FROM_FRAME`, draws nothing before that frame.
 - `PS3_VSH_EXIT_AFTER_FRAME=<N>` — exit cleanly after `<N>` RSX flips.
+- `PS3_VSH_DUMP_FRAMES=<N,N,...>` — dump these frames. With `PS3_VSH_FAST_RENDER=1`, only they are drawn.
 - `PS3_VSH_DUMP_FROM_FRAME=<N>` — dump PPM screenshots (`work/rsx_frame_<N>.ppm`) starting at frame `<N>` (every 10 frames).
 - `PS3_VSH_INPUT="160:up,180:cross"` — scripted DualShock 3 button presses at specific frame numbers.
 - `PS3_VSH_RSX_TRACE=<N>` — describe every draw of frame `<N>`.

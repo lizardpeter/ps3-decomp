@@ -39,9 +39,28 @@ float to_srgb(float v)
     return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1 / 2.4f) - 0.055f;
 }
 
+/* The frames that PS3_VSH_DUMP_FRAMES=N,N,... asks to keep. */
+const std::vector<uint32_t> &chosen_frames()
+{
+    static const std::vector<uint32_t> frames = [] {
+        std::vector<uint32_t> found;
+        const char *text = std::getenv("PS3_VSH_DUMP_FRAMES");
+        for (char *end = nullptr; text && *text; text = *end ? end + 1 : end) {
+            found.push_back(static_cast<uint32_t>(std::strtoul(text, &end, 10)));
+            if (end == text)
+                break;
+        }
+        return found;
+    }();
+    return frames;
+}
+
 bool frame_wanted(uint32_t frame)
 {
     static const bool fast = std::getenv("PS3_VSH_FAST_RENDER") != nullptr;
+    if (fast && !chosen_frames().empty()) /* also the one before, which some effects read */
+        return std::any_of(chosen_frames().begin(), chosen_frames().end(),
+                           [&](uint32_t chosen) { return chosen == frame + 1 || chosen == frame + 2; });
     static const uint32_t from = [] {
         const char *text = std::getenv("PS3_VSH_DUMP_FROM_FRAME");
         return text ? static_cast<uint32_t>(std::atoi(text)) : 0u;
@@ -1331,7 +1350,7 @@ void VshRsx::on_flip(guest_image *mem, const lv2_boot *lv2, uint32_t buffer)
     if (vulkan_) {
         mem_ = mem;
         lv2_ = lv2;
-        vulkan_->flip(*this, address, pitch, fb_w, fb_h, wants_pixels || from ? fb.data() : nullptr);
+        vulkan_->flip(*this, address, pitch, fb_w, fb_h, wants_pixels || from || !chosen_frames().empty() ? fb.data() : nullptr);
     } else {
         const uint8_t *data = guest_span_shared(mem, address, static_cast<size_t>(fb_h - 1) * pitch + fb_w * 4, false);
         if (!data)
@@ -1342,7 +1361,8 @@ void VshRsx::on_flip(guest_image *mem, const lv2_boot *lv2, uint32_t buffer)
     }
 
     static const char *stop = std::getenv("PS3_VSH_EXIT_AFTER_FRAME");
-    if (from && draws && frame_index >= static_cast<uint32_t>(std::atoi(from)) && frame_index % 10 == 0) {
+    const bool chosen = std::find(chosen_frames().begin(), chosen_frames().end(), frame_index) != chosen_frames().end();
+    if (draws && (chosen || (from && frame_index >= static_cast<uint32_t>(std::atoi(from)) && frame_index % 10 == 0))) {
         char path[64];
         std::snprintf(path, sizeof path, "work/rsx_frame_%u.ppm", frame_index);
         if (FILE *file = std::fopen(path, "wb")) {

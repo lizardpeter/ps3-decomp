@@ -15,12 +15,14 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -55,7 +57,8 @@ namespace {
     X(AllocateDescriptorSets) X(UpdateDescriptorSets) X(CreateGraphicsPipelines) X(DestroyPipeline) \
     X(CreatePipelineCache) X(DestroyPipelineCache) X(CreateCommandPool) X(DestroyCommandPool) X(ResetCommandPool) \
     X(AllocateCommandBuffers) X(BeginCommandBuffer) X(EndCommandBuffer) X(CreateFence) X(DestroyFence) \
-    X(WaitForFences) X(ResetFences) X(CreateSemaphore) X(DestroySemaphore) X(CmdPipelineBarrier) \
+    X(WaitForFences) X(ResetFences) X(CreateQueryPool) X(DestroyQueryPool) X(GetQueryPoolResults) \
+    X(CmdResetQueryPool) X(CmdWriteTimestamp) X(CreateSemaphore) X(DestroySemaphore) X(CmdPipelineBarrier) \
     X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdBlitImage) X(CmdClearColorImage) \
     X(CmdBeginRendering) X(CmdEndRendering) X(CmdClearAttachments) X(CmdBindPipeline) X(CmdBindDescriptorSets) \
     X(CmdBindVertexBuffers2) X(CmdBindIndexBuffer) X(CmdDrawIndexed) X(CmdSetViewport) X(CmdSetScissor) \
@@ -285,6 +288,98 @@ struct PipelineKey {
     bool operator<(const PipelineKey &other) const { return std::memcmp(this, &other, sizeof *this) < 0; }
 };
 
+/* Where the time goes, reported every two seconds with PS3_VSH_FPS=1. */
+struct Profile {
+    enum Part { targets, textures, vertices, shaders, commands, stalled, waiting, display, parts };
+    static constexpr const char *names[parts] = {"targets", "textures", "vertices", "new shaders", "commands", "stalls",
+                                                 "waiting for the GPU", "display"};
+    static constexpr uint32_t queries = 2048;
+    struct Pass {
+        uint32_t width, height, samples, draws;
+        VkFormat format;
+        double pixels;
+    };
+    struct Sum {
+        double time{}, pixels{};
+        uint32_t passes{}, draws{};
+    };
+    typedef std::chrono::steady_clock Clock;
+
+    bool on{};
+    double tick{}; /* milliseconds of one GPU timestamp step */
+    std::array<double, parts> cpu{};
+    std::map<std::tuple<uint32_t, uint32_t, uint32_t, VkFormat>, Sum> gpu;
+    double gpu_total{};
+    uint32_t frames{}, copies{}, stalls{};
+    Clock::time_point since{Clock::now()};
+
+    /* Time inside a scope counts for the innermost one only. */
+    struct Scope {
+        Profile &profile;
+        Part part;
+        Scope *outer;
+        Clock::time_point start;
+
+        Scope(Profile &p, Part what) : profile(p), part(what), outer(p.scope)
+        {
+            if (!p.on)
+                return;
+            start = Clock::now();
+            if (outer)
+                p.cpu[outer->part] += milliseconds(outer->start, start);
+            p.scope = this;
+        }
+        ~Scope()
+        {
+            if (!profile.on)
+                return;
+            const Clock::time_point end = Clock::now();
+            profile.cpu[part] += milliseconds(start, end);
+            profile.scope = outer;
+            if (outer)
+                outer->start = end;
+        }
+        Scope(const Scope &) = delete;
+        Scope &operator=(const Scope &) = delete;
+    };
+    Scope *scope{};
+
+    static double milliseconds(Clock::time_point from, Clock::time_point to)
+    {
+        return std::chrono::duration<double, std::milli>(to - from).count();
+    }
+
+    void report()
+    {
+        ++frames;
+        if (!on || milliseconds(since, Clock::now()) < 2000)
+            return;
+        const double each = 1.0 / frames;
+        std::printf("[CPU] per frame:");
+        for (int i = 0; i < parts; ++i)
+            std::printf(" %s %.2f%s", names[i], cpu[i] * each, i + 1 < parts ? "," : " ms");
+        std::printf("; %.1f stalls, %.1f copies\n[GPU] %.2f ms per frame", stalls * each, copies * each, gpu_total * each);
+        std::vector<std::pair<double, std::string>> lines;
+        for (const auto &[key, sum] : gpu) {
+            char text[160];
+            std::snprintf(text, sizeof text, "%ux%u x%u format %d: %.2f ms, %.1f passes, %.0f draws, %.1f Mpx",
+                          std::get<0>(key), std::get<1>(key), std::get<2>(key), static_cast<int>(std::get<3>(key)),
+                          sum.time * each, sum.passes * each, sum.draws * each, sum.pixels * each / 1e6);
+            lines.emplace_back(sum.time, text);
+        }
+        std::sort(lines.rbegin(), lines.rend());
+        for (size_t i = 0; i < std::min<size_t>(lines.size(), 6); ++i)
+            std::printf("%s%s", i ? "; " : ": ", lines[i].second.c_str());
+        std::printf("\n");
+        std::fflush(stdout);
+        cpu = {};
+        gpu.clear();
+        gpu_total = 0;
+        frames = copies = stalls = 0;
+        since = Clock::now();
+    }
+};
+
 class Renderer final : public VulkanRenderer {
 public:
     explicit Renderer(const VulkanWindow *window);
@@ -325,6 +420,8 @@ private:
         std::vector<VkDescriptorPool> sets;
         size_t set_pool{};
         std::vector<Image> garbage;
+        VkQueryPool times{};
+        std::vector<Profile::Pass> passes;
     };
     struct Bound {
         TargetPointer color[4], depth;
@@ -372,6 +469,7 @@ private:
     void begin_commands();
     void submit(VkSemaphore wait, VkSemaphore signal, VkFence fence);
     void begin_frame();
+    void read_times(Frame &f);
     void finish_now();
     void barrier(VkImage image, VkImageAspectFlags aspect, uint32_t levels, VkImageLayout from, VkImageLayout to);
     void move(Image &image, VkImageLayout layout);
@@ -450,7 +548,7 @@ private:
     uint64_t versions_{};
 
     std::vector<TargetPointer> targets_;
-    bool in_pass_{};
+    bool in_pass_{}, timed_{};
     Bound pass_;
     TextureCache textures_;
     std::unordered_map<uint64_t, Upload> uploads_;
@@ -464,6 +562,7 @@ private:
     uint32_t errors_{};
     uint32_t stalls_{};
     bool trace_{};
+    Profile profile_;
 };
 
 /* ---- Setup ---- */
@@ -481,6 +580,11 @@ Renderer::Renderer(const VulkanWindow *window)
         check(vk.CreateFence(device_, &fence, nullptr, &f.fence), "vkCreateFence");
         const VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
         check(vk.CreateSemaphore(device_, &semaphore, nullptr, &f.acquired), "vkCreateSemaphore");
+        if (profile_.on) {
+            const VkQueryPoolCreateInfo times{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, nullptr, 0, VK_QUERY_TYPE_TIMESTAMP,
+                                              Profile::queries, 0};
+            check(vk.CreateQueryPool(device_, &times, nullptr, &f.times), "vkCreateQueryPool");
+        }
     }
     begin_frame();
     blank_ = create_image(VK_FORMAT_R8G8B8A8_UNORM, 1, 1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
@@ -650,6 +754,8 @@ void Renderer::create_device()
     depth_format_ = depth.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT
         ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_D32_SFLOAT_S8_UINT;
     std::printf("[VULKAN] Rendering on %s\n", chosen.deviceName);
+    profile_.on = std::getenv("PS3_VSH_FPS") && chosen.limits.timestampComputeAndGraphics;
+    profile_.tick = chosen.limits.timestampPeriod / 1e6;
 }
 
 void Renderer::create_layouts()
@@ -699,6 +805,7 @@ Renderer::~Renderer()
                 vk.DestroyDescriptorPool(device_, pool, nullptr);
             vk.DestroyCommandPool(device_, f.pool, nullptr);
             vk.DestroyFence(device_, f.fence, nullptr);
+            vk.DestroyQueryPool(device_, f.times, nullptr);
             vk.DestroySemaphore(device_, f.acquired, nullptr);
         }
         if (swapchain_)
@@ -920,7 +1027,12 @@ void Renderer::submit(VkSemaphore wait, VkSemaphore signal, VkFence fence)
 void Renderer::begin_frame()
 {
     Frame &f = frame();
-    check(vk.WaitForFences(device_, 1, &f.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+    {
+        const Profile::Scope waits(profile_, Profile::waiting);
+        check(vk.WaitForFences(device_, 1, &f.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+    }
+    if (profile_.on)
+        read_times(f);
     check(vk.ResetFences(device_, 1, &f.fence), "vkResetFences");
     check(vk.ResetCommandPool(device_, f.pool, 0), "vkResetCommandPool");
     for (const VkDescriptorPool pool : f.sets)
@@ -931,11 +1043,34 @@ void Renderer::begin_frame()
     f.next_command = f.chunk = f.set_pool = 0;
     f.used = 0;
     begin_commands();
+    if (profile_.on)
+        vk.CmdResetQueryPool(command_, f.times, 0, Profile::queries);
+}
+
+/* What the passes of a finished frame took. */
+void Renderer::read_times(Frame &f)
+{
+    const uint32_t count = static_cast<uint32_t>(f.passes.size()) * 2;
+    std::vector<uint64_t> times(count);
+    if (count && vk.GetQueryPoolResults(device_, f.times, 0, count, count * 8, times.data(), 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+        for (uint32_t i = 0; i < count; i += 2) {
+            const Profile::Pass &pass = f.passes[i / 2];
+            Profile::Sum &sum = profile_.gpu[{pass.width, pass.height, pass.samples, pass.format}];
+            sum.time += static_cast<double>(times[i + 1] - times[i]) * profile_.tick;
+            sum.pixels += pass.pixels;
+            sum.draws += pass.draws;
+            ++sum.passes;
+        }
+        profile_.gpu_total += static_cast<double>(times[count - 1] - times[0]) * profile_.tick;
+    }
+    f.passes.clear();
 }
 
 /* Run everything recorded so far, and wait for it. */
 void Renderer::finish_now()
 {
+    const Profile::Scope waits(profile_, Profile::stalled);
+    ++profile_.stalls;
     submit({}, {}, {});
     check(vk.QueueWaitIdle(queue_), "vkQueueWaitIdle");
     begin_commands();
@@ -966,6 +1101,9 @@ void Renderer::end_pass()
     if (!in_pass_)
         return;
     vk.CmdEndRendering(command_);
+    if (timed_)
+        vk.CmdWriteTimestamp(command_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, frame().times,
+                             static_cast<uint32_t>(frame().passes.size()) * 2 - 1);
     in_pass_ = false;
     pass_ = {};
 }
@@ -993,6 +1131,13 @@ void Renderer::begin_pass(const Bound &bound)
     const bool stencil = bound.depth && bound.depth->image.aspect & VK_IMAGE_ASPECT_STENCIL_BIT;
     const VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO, nullptr, 0, {{0, 0}, {bound.width, bound.height}}, 1, 0,
                                4, colors, bound.depth ? &depth : nullptr, stencil ? &depth : nullptr};
+    timed_ = profile_.on && frame().passes.size() < Profile::queries / 2;
+    if (timed_) {
+        const Target *const t = bound.color[0] ? bound.color[0].get() : bound.depth.get();
+        frame().passes.push_back({bound.width, bound.height, bound.across * bound.down, 0, t ? t->image.format : VK_FORMAT_UNDEFINED, 0});
+        vk.CmdWriteTimestamp(command_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, frame().times,
+                             static_cast<uint32_t>(frame().passes.size()) * 2 - 2);
+    }
     vk.CmdBeginRendering(command_, &info);
     in_pass_ = true;
     pass_ = bound;
@@ -1196,6 +1341,7 @@ Renderer::TargetPointer Renderer::target(guest_image *memory, uint32_t address, 
 
 bool Renderer::bind(const State &state, Bound &b)
 {
+    const Profile::Scope timer(profile_, Profile::targets);
     const uint32_t format = state.reg(surface_format), antialias = format >> 12 & 15;
     const ColorFormat color = color_format(format);
     /* Multisampled targets hold every sample as a pixel, so they are drawn at that size. */
@@ -1343,6 +1489,7 @@ Image *Renderer::from_target(guest_image *memory, uint32_t address, const Textur
         copy.source = source;
         move(source->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         move(copy.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        ++profile_.copies;
         vk.CmdCopyImage(command_, source->image.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, copy.image.handle,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(regions.size()), regions.data());
         for (const uint32_t i : outside) {
@@ -1365,6 +1512,7 @@ Image *Renderer::from_target(guest_image *memory, uint32_t address, const Textur
 
 VkImageView Renderer::texture(const State &state, uint32_t unit, const Bound &bound, Texture &info)
 {
+    const Profile::Scope timer(profile_, Profile::textures);
     const uint32_t *regs = &state.regs_[(texture_base + unit * 32) / 4];
     const uint32_t control3 = state.reg(texture_control3 + unit * 4);
     const uint32_t address = state.resolve((regs[1] & 3) == 2, regs[0] & 0x7fffffff);
@@ -1377,7 +1525,8 @@ VkImageView Renderer::texture(const State &state, uint32_t unit, const Bound &bo
     if (!layout.span || !address)
         return nothing();
     Image *image = from_target(state.mem_, address, layout, regs, control3, bound);
-    textures_.bind(state.mem_, address, regs, control3, info, true);
+    /* Guest memory does not matter for a picture that the GPU has: XMB reads the screen behind it for every icon. */
+    textures_.bind(state.mem_, address, regs, control3, info, true, !image);
     if (info.kind == Texture::Kind::none)
         return nothing();
 
@@ -1606,6 +1755,7 @@ VkPipeline Renderer::pipeline(const PipelineKey &key)
     info.pColorBlendState = &blending;
     info.pDynamicState = &changes;
     info.layout = layout_;
+    const Profile::Scope timer(profile_, Profile::shaders);
     check(vk.CreateGraphicsPipelines(device_, pipeline_cache_, 1, &info, nullptr, &known), "vkCreateGraphicsPipelines");
     return known;
 }
@@ -2017,11 +2167,16 @@ void Renderer::submit_draw(const State &state, Bound &bound, const FragmentProgr
             vk.CmdBindVertexBuffers2(command_, i, 1, &mesh.buffers[i], &mesh.offsets[i], nullptr, &mesh.strides[i]);
     vk.CmdBindIndexBuffer(command_, indices.buffer, indices.offset, VK_INDEX_TYPE_UINT32);
     vk.CmdDrawIndexed(command_, static_cast<uint32_t>(mesh.indices.size()), 1, 0, 0, 0);
+    if (timed_) {
+        ++frame().passes.back().draws;
+        frame().passes.back().pixels += static_cast<double>(scissor.extent.width) * scissor.extent.height;
+    }
     touched(bound);
 }
 
 void Renderer::draw(const State &state, const std::vector<uint32_t> &elements)
 {
+    const Profile::Scope timer(profile_, Profile::commands);
     const uint32_t address = state.reg(shader_program);
     const uint32_t code = state.resolve((address & 3) == 2, address & ~3u);
     size_t available = 0;
@@ -2053,7 +2208,12 @@ void Renderer::draw(const State &state, const std::vector<uint32_t> &elements)
     const bool lines = primitive >= 1 && primitive <= 4;
     const VertexModule vertex = vertex_shader(state.vertex_, outputs, lines);
     Mesh mesh;
-    if (lines ? expand_lines(state, elements, outputs, mesh) : build_mesh(state, elements, vertex.inputs, variant.flat, mesh))
+    bool built;
+    {
+        const Profile::Scope builds(profile_, Profile::vertices);
+        built = lines ? expand_lines(state, elements, outputs, mesh) : build_mesh(state, elements, vertex.inputs, variant.flat, mesh);
+    }
+    if (built)
         submit_draw(state, bound, program, variant, vertex, mesh, false, 15);
 }
 
@@ -2318,7 +2478,11 @@ void Renderer::flip(const State &state, uint32_t address, uint32_t pitch, uint32
         const VkBufferImageCopy region{copy.offset, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {width, height, 1}};
         vk.CmdCopyImageToBuffer(command_, shown->image.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, copy.buffer, 1, &region);
     }
-    present(shown ? &shown->image : nullptr, width, height);
+    {
+        const Profile::Scope timer(profile_, Profile::display);
+        present(shown ? &shown->image : nullptr, width, height);
+    }
+    profile_.report();
     if (copy.data) {
         check(vk.WaitForFences(device_, 1, &frame().fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
         for (size_t i = 0; i < static_cast<size_t>(width) * height; ++i) {
