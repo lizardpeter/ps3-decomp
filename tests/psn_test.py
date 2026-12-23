@@ -218,6 +218,8 @@ def shop(state: Path, account: dict):
         assert reply.status == 200 and len(data) >= 4 and data[1] == code, (name, data[:4])
         return data[4:]
 
+    news = get(state, "nsx.sec.np.dl.playstation.net", "/nsx/sec/Xz78TMQ1Uf31VCYr/c/NSXWSV/NSXWSV-PN.P3.US-WHATSNEW00000001.xml")
+    assert ET.fromstring(news).findtext("spc/mtrl/name")  # What's New is next to the store's pages
     # What opens the store.
     for name, spaces in (("GLOBAL", ["32769"]), ("LEGALTEXT", ["402", "403", "404", "405", "406"])):
         root = ET.fromstring(get(state, "nsx.sec.np.dl.playstation.net", f"/nsx/sec/Xz78TMQ1Uf31VCYr/c/NSXVID/NSXVID-PN.P3.US-{name}.xml"))

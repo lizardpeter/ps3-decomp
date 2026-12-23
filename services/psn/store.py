@@ -299,5 +299,5 @@ def answer(request, store) -> tuple[int, bytes, str] | None:
         if request.path == "/nsx/sec/R9MD3C3K":  # what was looked at (0x6e1c4); it is not kept
             return 200, b"", "text/plain"
         body = pages(request.path)
-        return (200, body, "text/xml") if body else (404, b"", "text/plain")
+        return (200, body, "text/xml") if body else None
     return None
