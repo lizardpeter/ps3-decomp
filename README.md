@@ -111,7 +111,7 @@ python3 services/psn/server.py
 
 `accounts.py` writes the account into the console user's settings, and VSH signs in by itself. The password is random and is worth nothing anywhere else. A second account (without `--registry`) can be a friend.
 
-What works: signing in, the profile and avatar, friends with their presence, friend requests, messages, the block list, trophies, What's New, and the Internet Connection Test. The service also answers what Account Management asks for avatars, the online name, languages, the comment and the message settings; its other pages show a QR code of Sony's in this system software, so nothing can be changed there. Put your own entries in `work/psn/news.json`: `[{"name": "Title", "text": "Description"}]`. The Store and online play are not there yet.
+What works: signing in, the profile and avatar, friends with their presence, friend requests, messages, the block list, trophies, What's New, and the Internet Connection Test. The service also answers what Account Management asks for avatars, the online name, languages, the comment and the message settings; creating an account, the sign-in ID, the password, the name and the address only show a QR code in this system software. None of this has been tried in a live run yet. Put your own entries in `work/psn/news.json`: `[{"name": "Title", "text": "Description"}]`. The Store and online play are not there yet.
 
 The service keeps each account's trophies, and Sync with Server exchanges them with the console. The titles' names and pictures are in the games' own trophy files, which the service does not have, so a title that was never played on this console cannot be shown.
 
