@@ -9,6 +9,7 @@ import urllib.parse
 
 import community
 import feeds
+import profile
 import ticket
 import trophies
 
@@ -96,6 +97,8 @@ class Web:
                 return Reply(200, bytes(2 << 20), "application/octet-stream")
             if name in ("trial.txt", "post", "post_128"):
                 return Reply(200, b"ok")
+        if reply := profile.answer(request, self.store, self.key):
+            return Reply(*reply)
         if document := trophies.status(request.path):
             return Reply(200, community.signed(document, self.document_key), "text/xml;charset=UTF-8")
         if ".community." in request.host:
