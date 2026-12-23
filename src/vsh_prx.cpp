@@ -221,6 +221,10 @@ uint32_t VshPrxRegistry::load_module(guest_image *memory, lv2_boot *lv2, uint64_
                 image->bytes + (text.address - image->base), text_size);
     std::memcpy(guest_span(memory, data.address, data.size, false),
                 image->bytes + (data.address - image->base), data.size);
+    if (loaded) {
+        loaded(memory, text.address, text_size);
+        loaded(memory, data.address, data.size);
+    }
 
     Exports unused;
     std::vector<Import> imports;
@@ -422,4 +426,93 @@ uint32_t VshPrxRegistry::get_module_id_by_name(guest_image *memory, uint64_t nam
     }
     std::printf("LV2 496 get_module_id_by_name(%s) -> UNKNOWN_MODULE\n", name.c_str());
     return UINT32_C(0x8001112e);
+}
+
+/* {u64 size, u32, u32 room, u32 count, u32 identifiers, u32 levels, u32} */
+uint32_t VshPrxRegistry::get_module_list(guest_image *memory, uint64_t flags, uint64_t options)
+{
+    if (!(flags & 2))
+        return 0;
+    if (!guest_span(memory, options, 0x18, true))
+        return bad_address;
+    const auto size = guest_read(memory, options, 8);
+    if ((size != 0x18 && size != 0x20) || !guest_span(memory, options, size, true))
+        return invalid_argument;
+    const auto room = static_cast<uint32_t>(guest_read(memory, options + 12, 4));
+    const auto list = guest_read(memory, options + 20, 4);
+    const auto levels = size == 0x20 ? guest_read(memory, options + 24, 4) : 0;
+    uint32_t count = 0;
+    for (const auto &module : modules_) {
+        if (module.state == ModuleState::absent || !module.image || count == room)
+            continue;
+        for (const auto target : {list, levels}) {
+            if (!target)
+                continue;
+            if (!guest_span(memory, target + 4ull * count, 4, true))
+                return bad_address;
+            guest_write(memory, target + 4ull * count, 4, target == list ? module.id : 0);
+        }
+        ++count;
+    }
+    guest_write(memory, options + 16, 4, count);
+    return 0;
+}
+
+/* {u64 0x10, u32 information}. The information is {u64 size, char name[30], u8 version[2], u32 attribute, u32 start,
+ * u32 stop, u32 all segments, u32 path, u32 path room, u32 segments, u32 segment room}, and in the long form the
+ * addresses and sizes of the exports and imports. A segment is five 64-bit words: address, size in the file, size in
+ * memory, index, type. */
+uint32_t VshPrxRegistry::get_module_info(guest_image *memory, uint64_t id, uint64_t options)
+{
+    if (!guest_span(memory, options, 0x10, false))
+        return bad_address;
+    if (guest_read(memory, options, 8) != 0x10)
+        return invalid_argument;
+    const auto info = guest_read(memory, options + 8, 4);
+    if (!guest_span(memory, info, 0x48, true))
+        return bad_address;
+    const auto size = guest_read(memory, info, 8);
+    if ((size != 0x48 && size != 0x58) || !guest_span(memory, info, size, true))
+        return invalid_argument;
+    const auto *module = find_module(id);
+    if (!module || !module->image)
+        return UINT32_C(0x8001112e);
+    const auto &image = *module->image;
+
+    const auto path = guest_read(memory, info + 0x38, 4), path_room = guest_read(memory, info + 0x3c, 4);
+    const auto segments = guest_read(memory, info + 0x40, 4), segment_room = guest_read(memory, info + 0x44, 4);
+    const std::string name = image.name, file = image.guest_path;
+    char title[30]{};
+    name.copy(title, sizeof(title) - 1);
+    std::memcpy(guest_span(memory, info + 8, 30, true), title, sizeof(title));
+    guest_write(memory, info + 0x26, 2, 0x0101);
+    guest_write(memory, info + 0x28, 4, 0);
+    guest_write(memory, info + 0x2c, 4, image.start_descriptor ? image.start_descriptor : UINT32_MAX);
+    guest_write(memory, info + 0x30, 4, image.stop_descriptor ? image.stop_descriptor : UINT32_MAX);
+    guest_write(memory, info + 0x34, 4, 2);
+    if (path && path_room) {
+        auto *target = guest_span(memory, path, path_room, true);
+        if (!target)
+            return bad_address;
+        std::memset(target, 0, path_room);
+        file.copy(reinterpret_cast<char *>(target), path_room - 1);
+    }
+    uint32_t count = 0;
+    for (; segments && count < 2 && count < segment_room; ++count) {
+        const auto at = segments + 40ull * count;
+        if (!guest_span(memory, at, 40, true))
+            return bad_address;
+        const uint64_t words[5] = {image.segments[count].address, image.segments[count].size, image.segments[count].size,
+                                   count, 1};
+        for (unsigned word = 0; word < 5; ++word)
+            guest_write(memory, at + 8 * word, 8, words[word]);
+    }
+    guest_write(memory, info + 0x44, 4, count);
+    if (size == 0x58) {
+        guest_write(memory, info + 0x48, 4, image.exports);
+        guest_write(memory, info + 0x4c, 4, image.export_size);
+        guest_write(memory, info + 0x50, 4, image.imports);
+        guest_write(memory, info + 0x54, 4, image.import_size);
+    }
+    return 0;
 }

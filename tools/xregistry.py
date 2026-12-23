@@ -78,6 +78,16 @@ class Registry:
         self.data[offset:offset + length] = value.to_bytes(length, "big")
         struct.pack_into(">H", self.data, position + 4, self.record_checksum(position))
 
+    def set_text(self, key, value):
+        """Changes a string of fixed size. The rest of its space is filled with zeros."""
+        kind, position, length = self.values[key]
+        data = value.encode("utf-8")
+        if kind == INTEGER or len(data) >= length:
+            raise ValueError(f"{key} has no room for {len(data)} bytes of text")
+        offset = position + VALUE.size
+        self.data[offset:offset + length] = data.ljust(length, b"\0")
+        struct.pack_into(">H", self.data, position + 4, self.record_checksum(position))
+
 
 def assignment(text):
     key, _, value = text.rpartition("=")

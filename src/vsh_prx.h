@@ -4,6 +4,7 @@
 #include "lv2_boot.h"
 
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <string>
 #include <tuple>
@@ -48,6 +49,11 @@ public:
     uint32_t register_module(guest_image *memory, uint64_t name, uint64_t options);
     uint32_t register_library(guest_image *memory, uint64_t address);
     uint32_t get_module_id_by_name(guest_image *memory, uint64_t name_address);
+    uint32_t get_module_list(guest_image *memory, uint64_t flags, uint64_t options);
+    uint32_t get_module_info(guest_image *memory, uint64_t id, uint64_t options);
+
+    /* Called for each segment of a module that was just put into memory. */
+    std::function<void(guest_image *memory, uint32_t address, uint32_t size)> loaded;
 
 private:
     enum class SymbolKind { function, data };

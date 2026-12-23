@@ -27,6 +27,10 @@ public:
     /* The user turned the console off, so VSH does not check the disk at the next start. */
     void power_off() const;
     /* Bytes on the host disk behind /dev_hdd0, or 0. */
+    /* Whether the project's own network service has left its root certificate, which VSH then accepts. */
+    bool trust_service(guest_image *memory);
+    /* Some clients also compare the root's name: give them the service's, in this range of VSH's data. */
+    void rename_roots(guest_image *memory, uint32_t address, uint32_t size) const;
     uint64_t disk_size() const;
     uint32_t disk_free(guest_image *memory, uint64_t path, uint64_t total, uint64_t available);
     uint32_t fstat_file(guest_image *memory, uint32_t fd, uint64_t out);
@@ -36,6 +40,8 @@ public:
     uint32_t unlink_path(guest_image *memory, uint64_t path);
     uint32_t lseek_file(guest_image *memory, uint32_t fd, int64_t offset, uint32_t whence,
                         uint64_t out);
+    uint32_t truncate_file(uint32_t fd, uint64_t size);
+    uint32_t truncate_path(guest_image *memory, uint64_t address, uint64_t size);
     uint32_t open_directory(guest_image *memory, uint64_t path, uint64_t out);
     uint32_t read_directory(guest_image *memory, uint32_t fd, uint64_t out, uint64_t count);
     uint32_t close_directory(uint32_t fd);
@@ -57,6 +63,7 @@ private:
         std::FILE *handle{};
         std::filesystem::path host_path;
         bool writable{};
+        bool wrote{}; /* the last access, as stdio needs a seek in between */
     };
 
     struct ResolvedPath {
@@ -73,6 +80,8 @@ private:
     std::filesystem::path flash2_root_;
     std::filesystem::path flash3_root_;
     std::filesystem::path hdd0_root_;
+    std::filesystem::path service_root_;
+    std::string service_name_;
     bool flash3_mounted_{};
     bool hdd0_mounted_{};
     std::array<Directory, 32> directories_{};

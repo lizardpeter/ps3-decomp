@@ -166,10 +166,10 @@ def main():
     subprocess.run([
         *cxx_common, "-O3", *cpu, "-Wno-psabi",
         *(str(ROOT / "src" / f"{name}.cpp") for name in (
-            "vsh_aot", "vsh_prx", "vsh_fs", "vsh_av", "vsh_audio", "audio_output", "vsh_spu", "vsh_rsx", "vsh_display", "spu_core",
+            "vsh_aot", "vsh_prx", "vsh_fs", "vsh_av", "vsh_audio", "vsh_net", "audio_output", "vsh_spu", "vsh_rsx", "vsh_display", "spu_core",
             "rsx_state", "rsx_capture", "rsx_shader", "rsx_texture", "rsx_spirv", "rsx_vulkan")),
         *shard_objs, *spu_objs, str(prx_obj), *objects,
-        *sdl_flags, *vulkan_flags, *(["-lole32"] if windows else ["-ldl"]),
+        *sdl_flags, *vulkan_flags, *(["-lole32", "-lws2_32"] if windows else ["-ldl"]),
         "-o", str(executable),
     ], check=True)
     print(executable)

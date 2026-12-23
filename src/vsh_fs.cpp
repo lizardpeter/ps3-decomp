@@ -3,11 +3,21 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string_view>
 #include <utility>
 
 namespace {
+
+#ifdef _WIN32
+int host_seek(std::FILE *file, int64_t offset, int origin) { return _fseeki64(file, offset, origin); }
+int64_t host_tell(std::FILE *file) { return _ftelli64(file); }
+#else
+int host_seek(std::FILE *file, int64_t offset, int origin) { return fseeko(file, static_cast<off_t>(offset), origin); }
+int64_t host_tell(std::FILE *file) { return ftello(file); }
+#endif
+
 namespace fs = std::filesystem;
 constexpr uint32_t invalid_argument = 0x80010002;
 constexpr uint32_t not_implemented = 0x80010003;
@@ -287,6 +297,13 @@ uint32_t VshFs::resolve_path(const std::string &path, bool allow_missing_leaf,
     if (!root)
         return not_implemented;
 
+    /* VSH trusts the project's own PlayStation Network service, services/psn, through this root certificate. The one
+     * that it takes the place of is only of use with Sony's servers, which cannot be reached. */
+    if (path == "/dev_flash/data/cert/CA05.cer" && !service_root_.empty()) {
+        resolved = {service_root_, false};
+        return 0;
+    }
+
     fs::path host = *root;
     std::string_view remaining(path);
     remaining.remove_prefix(mount.size());
@@ -407,6 +424,8 @@ try {
         return io_error;
     }
 
+    /* No buffer: VSH's database opens a file more than once, and each has to see what the other wrote. */
+    std::setvbuf(handle, nullptr, _IONBF, 0);
     *slot = {handle, std::move(resolved.host), write_access};
     const auto fd = first_file_fd + static_cast<uint32_t>(slot - files_.begin());
     guest_write(memory, args[2], 4, fd);
@@ -431,6 +450,8 @@ uint32_t VshFs::read_file(guest_image *memory, uint32_t fd, uint64_t buffer, uin
     auto *dest = guest_span(memory, buffer, static_cast<size_t>(size), true);
     if (!dest)
         return bad_address;
+    if (std::exchange(item->wrote, false))
+        host_seek(item->handle, 0, SEEK_CUR);
     const size_t read = std::fread(dest, 1, static_cast<size_t>(size), item->handle);
     if (read < size && std::ferror(item->handle)) {
         std::clearerr(item->handle);
@@ -457,6 +478,8 @@ uint32_t VshFs::write_file(guest_image *memory, uint32_t fd, uint64_t buffer, ui
     const auto *src = guest_span(memory, buffer, static_cast<size_t>(size), false);
     if (!src)
         return bad_address;
+    if (!std::exchange(item->wrote, true))
+        host_seek(item->handle, 0, SEEK_CUR);
     const size_t written = std::fwrite(src, 1, static_cast<size_t>(size), item->handle);
     if (written < size && std::ferror(item->handle)) {
         std::clearerr(item->handle);
@@ -489,6 +512,57 @@ try {
     return write_stat(memory, out, resolved.host);
 } catch (const fs::filesystem_error &error) {
     return file_error(error.code());
+}
+
+/* Lets VSH use the service's root certificate. It checks the SHA-1 of every root certificate's file against a table
+ * (0x7023c0, read by 0x588fe0), and finds an issuer by a hash of its name. The service leaves both next to the
+ * certificate. Only the running copy of the table changes. */
+bool VshFs::trust_service(guest_image *memory)
+{
+    const char *own = std::getenv("PS3_VSH_PSN_CA");
+    std::error_code missing;
+    fs::path file = fs::canonical(own ? own : "work/psn/ca.pem", missing);
+    if (missing)
+        return false;
+    fs::path pin = file;
+    char digest[41]{}, name[18]{};
+    unsigned subject = 0;
+    if (std::FILE *text = std::fopen(pin.replace_extension(".pin").string().c_str(), "r")) {
+        const int found = std::fscanf(text, "%40[0-9a-f] %8x\n%17[^\n]", digest, &subject, name);
+        std::fclose(text);
+        if (found != 3 || std::strlen(digest) != 40 || std::strlen(name) != 17)
+            return false;
+    } else {
+        return false;
+    }
+    constexpr uint32_t entry = 0x7023c0 + 4 * 0x30; /* CA05: flag, path, offset, size, digest, subject */
+    if (guest_read(memory, entry, 8) != 0x10)
+        return false;
+    for (uint32_t i = 0; i < 20; ++i) {
+        unsigned byte = 0;
+        std::sscanf(digest + i * 2, "%2x", &byte);
+        guest_write(memory, entry + 0x14 + i, 1, byte);
+    }
+    guest_write(memory, entry + 0x28, 4, subject);
+    service_root_ = std::move(file);
+    service_name_ = name;
+    for (size_t i = 0; i < memory->count; ++i)
+        rename_roots(memory, memory->regions[i].base, memory->regions[i].size);
+    return true;
+}
+
+void VshFs::rename_roots(guest_image *memory, uint32_t address, uint32_t size) const
+{
+    uint8_t *data = service_name_.empty() ? nullptr : guest_span(memory, address, size, false);
+    if (!data)
+        return;
+    constexpr std::string_view sony = "SCEI DNAS Root 0"; /* and a digit */
+    for (uint8_t *at = data;; at += service_name_.size()) {
+        at = std::search(at, data + size, sony.begin(), sony.end());
+        if (static_cast<size_t>(data + size - at) < service_name_.size())
+            return;
+        std::memcpy(at, service_name_.data(), service_name_.size());
+    }
 }
 
 /* Free bytes in total, and free bytes a process may use. */
@@ -643,13 +717,42 @@ uint32_t VshFs::lseek_file(guest_image *memory, uint32_t fd, int64_t offset, uin
         origin = SEEK_END;
     else
         return invalid_argument;
-    if (std::fseek(item->handle, static_cast<long>(offset), origin) != 0)
+    if (host_seek(item->handle, offset, origin) != 0)
         return invalid_argument;
-    const long pos = std::ftell(item->handle);
+    const int64_t pos = host_tell(item->handle);
     if (pos < 0)
         return io_error;
     guest_write(memory, out, 8, static_cast<uint64_t>(pos));
     return 0;
+}
+
+uint32_t VshFs::truncate_file(uint32_t fd, uint64_t size)
+{
+    auto *item = file(fd);
+    if (!item)
+        return bad_fd;
+    if (!item->writable)
+        return invalid_argument;
+    std::error_code error;
+    fs::resize_file(item->host_path, size, error);
+    return error ? file_error(error) : 0;
+}
+
+uint32_t VshFs::truncate_path(guest_image *memory, uint64_t address, uint64_t size)
+try {
+    std::string path;
+    if (const auto result = read_guest_string(memory, address, path))
+        return result;
+    ResolvedPath resolved;
+    if (const auto result = resolve_path(path, false, resolved))
+        return result;
+    if (!resolved.writable)
+        return access_denied;
+    std::error_code error;
+    fs::resize_file(resolved.host, size, error);
+    return error ? file_error(error) : 0;
+} catch (const fs::filesystem_error &error) {
+    return file_error(error.code());
 }
 
 uint32_t VshFs::open_directory(guest_image *memory, uint64_t address, uint64_t out)

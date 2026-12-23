@@ -7,6 +7,7 @@
 #include "host_restart.h"
 #include "host_thread.h"
 #include "vsh_audio.h"
+#include "vsh_net.h"
 #include "vsh_spu.h"
 #include "spu_native.h"
 #include "vsh_display.h"
@@ -117,6 +118,7 @@ struct Dispatch {
     uint64_t next_wait_order{};
     std::unique_ptr<VshSpu> spu;
     std::unique_ptr<VshAudio> audio;
+    std::unique_ptr<VshNet> net;
     std::map<uint32_t, GuestTimer> timers;
     std::vector<std::array<uint64_t, 3>> usb_events;
     std::condition_variable timers_changed;
@@ -767,6 +769,19 @@ void vsh_aot_command_line(char *const *arguments)
     command_line = arguments;
 }
 
+/* Lets threads that are blocked in a network call look again. */
+constexpr uint32_t network_wait = UINT32_C(0x70000000);
+
+static void wake_network()
+{
+    std::array<PpuRunner *, LV2_BOOT_THREAD_CAPACITY + 1> waiters;
+    const auto end = waiters_for(WaitKind::event_queue, network_wait, true, waiters);
+    for (auto at = waiters.begin(); at != end; ++at)
+        (*at)->waiting = WaitKind::none;
+    if (end != waiters.begin())
+        active->changed.notify_all();
+}
+
 static uint32_t send_event_port(uint32_t port_id, uint64_t d1, uint64_t d2, uint64_t d3)
 {
     const lv2_event_port *port = nullptr;
@@ -1142,6 +1157,18 @@ extern "C" void lv2_syscall(ppu_context *ctx)
     case 94:
         ctx->gpr[3] = post_semaphore(object, static_cast<int32_t>(ctx->gpr[4]));
         break;
+    case 114: { /* sys_semaphore_get_value */
+        const auto *semaphore = lv2_boot_get_semaphore(active->lv2, object);
+        if (!semaphore)
+            ctx->gpr[3] = cell_esrch;
+        else if (!guest_span(active->memory, ctx->gpr[4], 4, true))
+            ctx->gpr[3] = cell_efault;
+        else {
+            guest_write(active->memory, ctx->gpr[4], 4, static_cast<uint32_t>(semaphore->value));
+            ctx->gpr[3] = 0;
+        }
+        break;
+    }
     case 97:
     case 99:
         ctx->gpr[3] = lock_light_mutex(object, ctx->gpr[4], number == 97);
@@ -1309,14 +1336,26 @@ extern "C" void lv2_syscall(ppu_context *ctx)
         ctx->gpr[3] = error;
         break;
     }
-    case 700:
-    case 707:
-    case 708:
-    case 715:
-    case 716:
-        wait_on_object(WaitKind::event_queue, UINT32_C(0x14100000), UINT64_C(20000));
-        ctx->gpr[3] = (number == 715 || number == 716) ? 0 : static_cast<uint64_t>(-11);
+    case 700: case 701: case 702: case 703: case 704: case 705: case 706: case 707: case 708: case 709: case 710: case 711: case 712:
+    case 713: case 714: case 715: case 716: case 717: case 718: case 719: case 720: case 721: case 722: case 723: case 724: case 725:
+    case 726: {
+        const std::array<uint64_t, 6> args{ctx->gpr[3], ctx->gpr[4], ctx->gpr[5], ctx->gpr[6], ctx->gpr[7], ctx->gpr[8]};
+        VshNet::Result result = active->net->call(number, args.data(), current->id, false);
+        if (active->net->changed())
+            wake_network();
+        const auto start = Clock::now();
+        while (result.blocked) {
+            const uint64_t waited = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count());
+            if (result.timeout && waited < result.timeout)
+                wait_on_object(WaitKind::event_queue, network_wait, result.timeout - waited);
+            else if (!result.timeout)
+                wait_on_object(WaitKind::event_queue, network_wait, 0);
+            const bool expired = result.timeout && Clock::now() - start >= std::chrono::microseconds(result.timeout);
+            result = active->net->call(number, args.data(), current->id, expired);
+        }
+        ctx->gpr[3] = static_cast<uint64_t>(result.value);
         break;
+    }
     case 368: {
         const uint32_t max_len = static_cast<uint32_t>(ctx->gpr[4]);
         while (active->uart_rx_queue.empty() && !active->shutting_down) {
@@ -1428,6 +1467,12 @@ extern "C" void lv2_syscall(ppu_context *ctx)
     case 483:
         ctx->gpr[3] = active->prx.unload_module(active->memory, ctx->gpr[3], ctx->gpr[4]);
         break;
+    case 494:
+        ctx->gpr[3] = active->prx.get_module_list(active->memory, ctx->gpr[3], ctx->gpr[4]);
+        break;
+    case 495:
+        ctx->gpr[3] = active->prx.get_module_info(active->memory, ctx->gpr[3], ctx->gpr[5]);
+        break;
     case 496:
         ctx->gpr[3] = active->prx.get_module_id_by_name(active->memory, ctx->gpr[3]);
         break;
@@ -1493,6 +1538,12 @@ extern "C" void lv2_syscall(ppu_context *ctx)
     case 817:
         ctx->gpr[3] = active->fs.control(active->memory, object, static_cast<uint32_t>(ctx->gpr[4]),
                                     ctx->gpr[5], ctx->gpr[6]);
+        break;
+    case 831:
+        ctx->gpr[3] = active->fs.truncate_path(active->memory, ctx->gpr[3], ctx->gpr[4]);
+        break;
+    case 832:
+        ctx->gpr[3] = active->fs.truncate_file(object, ctx->gpr[4]);
         break;
     case 818:
         ctx->gpr[3] = active->fs.lseek_file(active->memory, object,
@@ -2057,6 +2108,10 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
         return false;
     }
     lv2->disk_sectors = state.fs.disk_size() / 512;
+    if (state.fs.trust_service(image)) {
+        state.prx.loaded = [&fs = state.fs](guest_image *memory, uint32_t address, uint32_t size) { fs.rename_roots(memory, address, size); };
+        std::puts("[NET] VSH accepts the certificates of this project's network service");
+    }
     if (const char *display = std::getenv("PS3_VSH_DISPLAY"); display && !state.av.set_display(display)) {
         std::fputs("PS3_VSH_DISPLAY must be 1080p, 1080i, 720p, or 480p\n", stderr);
         return false;
@@ -2069,6 +2124,13 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
         active = &state;
         deliver_event(queue, {event.source, event.data1, event.data2, event.data3});
     }, state.urgent_work);
+    state.net = std::make_unique<VshNet>(image, [](uint32_t queue, const VshNet::Event &event) {
+        deliver_event(queue, {event.source, event.data1, event.data2, event.data3});
+    }, [&state] {
+        const std::lock_guard lock(state.execution);
+        active = &state;
+        wake_network();
+    });
     read_pages = image->read_pages;
     write_pages = image->write_pages;
     active = &state;
@@ -2082,6 +2144,7 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
     dispatch(&state, static_cast<uint32_t>(thread->pc));
     std::memcpy(thread->r, current->cpu.gpr, sizeof thread->r);
     state.audio.reset();
+    state.net.reset();
     state.spu.reset();
     thread->pc = state.stop_pc;
     thread->lr = current->cpu.lr;

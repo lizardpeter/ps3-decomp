@@ -883,6 +883,7 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         return rwlock_change_read(lv2, (uint32_t)args[0], false);
     case 125:
     case 126:
+    case 148:
         puts(number == 125 ? " sys_rwlock_wlock" : " sys_rwlock_trywlock");
         return rwlock_change_write(lv2, (uint32_t)args[0], true);
     case 127:
@@ -1740,7 +1741,19 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         printf(" sys_fs_%" PRIu64 "\n", number);
         return 0;
     case 862:
-        puts(" sys_ss_media_id");
+        printf(" sys_ss_virtual_trm_manager (0x%" PRIx64 ")\n", args[0]);
+        if (args[0] == 0x200e) {
+            /* Decrypts 64 bytes with a key that never leaves the console's isolated SPU, so the host cannot. VSH uses
+             * it for the passphrases that show a real console to Sony's servers. The project's own service does not
+             * ask for them. VSH expects the eight bytes that it keeps after the initial vector, then the passphrase,
+             * which is empty here. */
+            const uint8_t *marker = guest_span(memory, args[1] + 16, 8, false);
+            uint8_t *data = guest_span(memory, args[2], 64, true);
+            if (!marker || !data)
+                return CELL_EFAULT;
+            memset(data, 0, 64);
+            memcpy(data, marker, 8);
+        }
         return 0;
     case 863:
         printf(" sys_ss_update_manager (pkg=0x%" PRIx64 ")\n", args[0]);
@@ -1814,6 +1827,11 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
             return CELL_EFAULT;
         guest_write(memory, args[0], 1, 0xfe);
         return 0;
+    case 877:
+        printf(" sys_ss_user_token (0x%" PRIx64 ")\n", args[0]);
+        /* 0x25006 copies the kernel's system call table, for the measurement of the console that VSH sends to the
+         * server. There is no kernel here to measure. VSH goes on without it. */
+        return UINT32_C(0x8001051d);
     case 875:
         puts(" sys_ss_get_boot_device");
         if (!guest_span(memory, args[0], 8, true))
