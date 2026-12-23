@@ -42,6 +42,16 @@ def post(state: Path, host: str, path: str, body: bytes, headers: dict[str, str]
     return reply, data
 
 
+def get(state: Path, host: str, path: str) -> bytes:
+    link = http.client.HTTPSConnection("127.0.0.1", 443 + OFFSET, context=context(state), timeout=10)
+    link.request("GET", path, headers={"Host": host})
+    reply = link.getresponse()
+    data = reply.read()
+    link.close()
+    assert reply.status == 200, path
+    return data
+
+
 def sign_in(state: Path, account: dict, password: str | None = None):
     form = urllib.parse.urlencode({"serviceid": "IV0001-NPXS01001_00", "loginid": account["login"],
                                    "password": password or account["password"]})
@@ -171,6 +181,106 @@ def search(state: Path):
     assert find("Nobody").get("result") == "1b"
 
 
+def shop(state: Path, account: dict):
+    """The store's calls, read the way newstore_plugin.sprx reads them."""
+    def find(data: bytes, kind: int, least: int = 0) -> bytes:  # 0xbe738
+        at = 0
+        while True:
+            assert len(data) >= at + 4, f"no field {kind:x}"
+            found, size = struct.unpack_from(">HH", data, at)
+            if found == kind:
+                assert least <= size <= len(data) - at - 4
+                return data[at + 4:at + 4 + size]
+            at += 4 + size
+
+    def entries(data: bytes, kind: int, least: int = 0, outer: int = 1) -> tuple[list[bytes], int, int]:  # 0xbe898, 0xbea00
+        head = 4 if outer == 1 else 8
+        at, result = 0, []
+        while True:
+            inside = find(data[at:], outer, head)
+            if struct.unpack_from(">H", inside)[0] == kind:
+                break
+            at = data.index(inside, at) + len(inside)
+        count, start, total = struct.unpack_from(">HHH", inside + bytes(4), 2)
+        at = head
+        for _ in range(count):
+            result.append(find(inside[at:], kind, least))
+            at += 4 + len(result[-1])
+        return result, start, total
+
+    def words(data: bytes, kind: int) -> str:
+        found = find(data, kind)
+        assert found.endswith(b"\0")
+        return found[:-1].decode()
+
+    def ask(name: str, code: int = 0, part: str = "store", **form) -> bytes:
+        reply, data = post(state, "native-ps3.np.ac.playstation.net", f"/native/{part}/{name}.action", urllib.parse.urlencode(form).encode())
+        assert reply.status == 200 and len(data) >= 4 and data[1] == code, (name, data[:4])
+        return data[4:]
+
+    # What opens the store.
+    for name, spaces in (("GLOBAL", ["32769"]), ("LEGALTEXT", ["402", "403", "404", "405", "406"])):
+        root = ET.fromstring(get(state, "nsx.sec.np.dl.playstation.net", f"/nsx/sec/Xz78TMQ1Uf31VCYr/c/NSXVID/NSXVID-PN.P3.US-{name}.xml"))
+        assert [space.get("id") for space in root.iter("spc")] == spaces
+        data = base64.b64decode(root.findtext("spc/mtrl/data"), validate=True).decode()
+        assert name != "GLOBAL" or ET.fromstring(data).get("skin_version") not in (None, "3")
+    places = entries(ask("getCountries"), 0x5b, 0xf)[0]
+    assert b"us\0" in [place[:3] for place in places]
+    for place in places:
+        assert struct.unpack_from(">I", place, 7)[0] == 1 and entries(place[11:], 0x5c) and entries(place[11:], 0x9b, 0x47)
+    ask("crSess", 0x12, username=account["login"], password="wrong")
+    opened = ask("crSess", version="1", username=account["login"], password=account["password"], consoleId="0")
+    who, order = find(opened, 0x5e, 0x3c), struct.unpack_from(">15I", find(opened, 0x5f, 0x3c))
+    assert struct.unpack_from(">Q", who)[0] == account["account_id"] and who[8:25].rstrip(b"\0") == b"FirstPlayer" and words(who[0x38:], 0x5d) == ""
+    assert order[10] == 0 and find(opened, 0x57, 4) == bytes(4)
+    wallet = entries(opened, 0x16, 0x2a)[0][0]
+    assert wallet[:4] == b"USD\0" and struct.unpack_from(">HI", wallet, 8) == (2, 0) and entries(wallet[0x1e:], 0x15)[0] == []
+
+    # The front page, a category, and a product.
+    def page(category: str, start: int = 0, count: int = 10):
+        return entries(ask("getCat", storeType=1, categoryId=category, startPosition=start, maxCountOfResults=count), 0x2a, 4, outer=2)
+
+    front, start, total = page("PN.P3.US-PN.P3.GAME.US-BASE")
+    assert (len(front), start, total) == (3, 0, 3) and page("PN.P3.US-PN.P3.GAME.US-BASE", 2, 10)[1:] == (2, 3)
+    assert all(struct.unpack_from(">I", entry)[0] == 1 for entry in front)
+    category = find(front[0][4:], 0x1a, 0x4d)
+    assert words(category[0x41:], 6) == "Sample Games" and words(category[0x41:], 0x10).startswith("http://")
+    assert len(find(category[0x41:], 0x18, 0x19)) >= 0x19
+    ask("getCat", 4, categoryId="nothing", startPosition=0, maxCountOfResults=10)
+    listed = page(category[:0x39].rstrip(b"\0").decode())[0]
+    assert len(listed) == 3
+    for entry in listed:
+        assert struct.unpack_from(">I", entry)[0] == 2
+        inside = find(entry[4:], 0x28, 4)
+        assert struct.unpack_from(">I", inside)[0] == 1
+        short = find(inside[4:], 0x21, 0x61)
+        only = find(short[0x51:], 0x1c, 0xa5)
+        find(short[0x51:], 0x18, 0x19)
+        product, sku = short[:0x31].rstrip(b"\0").decode(), only[:0x39].rstrip(b"\0").decode()
+        assert len(product) == 36 and sku == product + "-E001" and struct.unpack_from(">I", short, 0x31)[0] == 1
+        shown = find(ask("getProd", storeType=1, productId=sku), 0x29, 4)
+        full = find(shown[4:], 0x22, 0x65)
+        assert full[:0x31] == short[:0x31] and [words(full[0x51:], kind) for kind in (7, 0xc)] == [words(short[0x51:], kind) for kind in (7, 0xc)]
+        skus = entries(full[0x51:], 0x1d, 0xa5)[0]
+        assert len(skus) == 1 and struct.unpack_from(">I", skus[0], 0x45)[0] == 0 and skus[0][:0xa1] == only[:0xa1]
+    assert struct.unpack_from(">I", skus[0], 0x55)[0] == 499
+    assert get(state, "nsx.np.dl.playstation.net", urllib.parse.urlsplit(words(full[0x51:], 0x10)).path).startswith(b"\x89PNG")
+    found = entries(ask("srchProd", queryKey="gameAll", queryValue="ferries", startPosition=0, maxCountOfResults=10), 0x28, 4, outer=2)
+    assert found[2] == 1 and words(find(found[0][0][4:], 0x21, 0x61)[0x51:], 7) == "Harbor Lights"
+
+    # Nothing can be bought, and what fails still has a cart to show.
+    for name, code, form in (("addCart", 0x13, {"skuIds": sku}), ("purch", 0x13, {}), ("regCC", 0x2d, {"cardNumber": "1"}), ("vchrRed", 0x2f, {}), ("getCart", 0, {})):
+        cart = ask(name, code, **form)
+        assert find(cart, 0x2d, 4) == bytes(4) and entries(find(cart, 0x2f, 0x10)[12:], 0x2e)[0] == []
+    ask("submitReg", 0x13, part="reg")
+    # A catalogue that somebody wrote by hand.
+    (state / "store.json").write_text('[{"name": "Mine & <yours>", "text": "a < b", "items": [{"name": "x"}, 5]}, 7]')
+    front, _, total = page("PN.P3.US-PN.P3.GAME.US")
+    assert total == 1 and words(find(front[0][4:], 0x1a)[0x41:], 0xb) == "a &lt; b"
+    (state / "store.json").write_text("{")
+    assert page("PN.P3.US-PN.P3.GAME.US")[2] == 3
+
+
 async def main():
     with tempfile.TemporaryDirectory() as name:
         state = Path(name)
@@ -213,6 +323,7 @@ async def main():
                 assert b'result="00"' not in data
             await asyncio.to_thread(trophy_sync, state, tickets)
             await asyncio.to_thread(search, state)
+            await asyncio.to_thread(shop, state, first)
             await friends(state, first, second, tickets)
         finally:
             server.terminate()

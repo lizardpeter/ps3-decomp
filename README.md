@@ -111,7 +111,9 @@ python3 services/psn/server.py
 
 `accounts.py` writes the account into the console user's settings, and VSH signs in by itself. The password is random and is worth nothing anywhere else. A second account (without `--registry`) can be a friend.
 
-What works: signing in, the profile and avatar, friends with their presence, friend requests, messages, the block list, trophies, What's New, and the Internet Connection Test. Put your own entries in `work/psn/news.json`: `[{"name": "Title", "text": "Description"}]`. The Store and online play are not there yet.
+What works: signing in, the profile and avatar, friends with their presence, friend requests, messages, the block list, trophies, What's New, and the Internet Connection Test. Put your own entries in `work/psn/news.json`: `[{"name": "Title", "text": "Description"}]`. Online play is not there yet.
+
+The service also answers PlayStation Store with a catalogue of its own, in which nothing can be bought. The first question writes `work/psn/store.json` with invented samples: categories with a name, a text and items, and each item has a name, a text, a maker and a release date. The store's own screens (`newstore_plugin`) are what shows it; this has only been tested with the console that the test plays.
 
 The service keeps each account's trophies, and Sync with Server exchanges them with the console. The titles' names and pictures are in the games' own trophy files, which the service does not have, so a title that was never played on this console cannot be shown.
 

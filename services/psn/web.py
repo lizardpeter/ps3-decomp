@@ -9,6 +9,7 @@ import urllib.parse
 
 import community
 import feeds
+import store as shop
 import ticket
 import trophies
 
@@ -59,7 +60,7 @@ class Web:
                     reply = Reply(400)
                 LOG.info("%s %s%s -> %d, %d bytes", request.method, request.host, request.path, reply.status, len(reply.body))
                 LOG.debug("query %s\nheaders %s\nbody %r", request.query, request.headers,
-                          re.sub(rb"(password=)[^&]*", rb"\1...", request.body[:4000]))
+                          re.sub(rb"((?:password|cardNumber|securityCode)=)[^&]*", rb"\1...", request.body[:4000]))
                 head = [f"HTTP/1.1 {reply.status} {REASONS[reply.status]}", f"Content-Type: {reply.kind}",
                         f"Content-Length: {len(reply.body)}", *(f"{k}: {v}" for k, v in reply.headers.items())]
                 writer.write("\r\n".join(head).encode() + b"\r\n\r\n" + (b"" if request.method == "HEAD" else reply.body))
@@ -101,6 +102,8 @@ class Web:
         if ".community." in request.host:
             if reply := trophies.answer(request, self.store, self.key) or community.answer(request, self.store, self.key):
                 return Reply(*reply)
+        if reply := shop.answer(request, self.store):
+            return Reply(*reply)
         if request.path.startswith("/nsx/"):
             if reply := feeds.answer(request, self.store.path.parent):
                 return Reply(*reply)
