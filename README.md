@@ -51,7 +51,7 @@ python tools/build_vsh.py work/vsh.elf --sdk /path/to/ps3recomp --boot-utility-e
 
 The host maps the original PRX modules, links their imports (preserving unresolved weak imports), executes their start and stop routines, draws with Vulkan (or in software), and boots all the way into the live **PlayStation 3 4.93 XMB dashboard** (with all 10 `explore_category_*` modules, vertical/horizontal navigation, and submenu entry). The `--dev-flash`, `--dev-flash2`, `--dev-flash3`, and `--dev-hdd0` directories back guest filesystem operations (`/dev_flash` is read-only).
 
-The complete XMB needs every module pinned in `tools/vsh_lift.py`, each converted to ELF and passed with its own `--prx-elf`. Lifting all 197 takes about 15 minutes and needs more than 8 GB of memory (16 GB of RAM or swap is enough). Pass `--cpu x86-64-v3` when the machine that will run the build has AVX2: the software renderer and the SPUs are much faster with it.
+The complete XMB needs every module pinned in `tools/vsh_lift.py`, each converted to ELF and passed with its own `--prx-elf`. Lifting all 257 takes about 20 minutes and 6 GB of memory. Compiling the result takes one to three hours the first time, and later builds compile only what changed. Pass `--cpu x86-64-v3` when the machine that will run the build has AVX2: the software renderer and the SPUs are much faster with it.
 
 ### Display output and first boot
 
@@ -113,9 +113,9 @@ python3 services/psn/server.py
 
 What works: signing in, the profile and avatar, friends with their presence, friend requests, messages, the block list, trophies, What's New, and the Internet Connection Test. The service also answers what Account Management asks for avatars, the online name, languages, the comment and the message settings; creating an account, the sign-in ID, the password, the name and the address only show a QR code in this system software. Put your own entries in `work/psn/news.json`: `[{"name": "Title", "text": "Description"}]`. Online play is not there yet.
 
-The service also answers PlayStation Store with a catalogue of its own, in which nothing can be bought. The first question writes `work/psn/store.json` with invented samples: categories with a name, a text and items, and each item has a name, a text, a maker and a release date. The store's own screens (`newstore_plugin`) are what shows it; this has only been tested with the console that the test plays.
+The service also answers PlayStation Store with a catalogue of its own, in which nothing can be bought. The first question writes `work/psn/store.json` with invented samples: categories with a name, a text and items, and each item has a name, a text, a maker and a release date. The PS3's own store screens show it: the front page, categories, product pages and an empty cart work in the XMB.
 
-Text chat rooms (`services/psn/chat.py`: Friends > Start New Chat) are served as VSH's code asks for them: making, finding, joining and leaving a room, its members and messages, and putting somebody out. In the XMB, making a room and inviting a friend work; talking in one has only been tested with the simulated consoles in `tests/psn_test.py`. Invitations travel as ordinary messages. The service signs its first answer with a key from your own `work/vsh.elf`; without that file there are no rooms.
+Text chat rooms (`services/psn/chat.py`: Friends > Start New Chat) are served as VSH's code asks for them: making, finding, joining and leaving a room, its members and messages, and putting somebody out. In the XMB, making a room, inviting a friend and sending messages work. Joining another console's room has only been tested with the simulated consoles in `tests/psn_test.py`. Invitations travel as ordinary messages. The service signs its first answer with a key from your own `work/vsh.elf`; without that file there are no rooms.
 
 The service keeps each account's trophies, and Sync with Server exchanges them with the console. The titles' names and pictures are in the games' own trophy files, which the service does not have, so a title that was never played on this console cannot be shown.
 
@@ -129,7 +129,7 @@ The service makes its own certificates. VSH pins its root certificates, so the h
 
 ### Known limits
 
-The web browser (`webbrowser_plugin`, `webrender_plugin`, `silk*`) is not translated, and neither are video chat, the video editor, PlayStation Store and the plugins that only games use. The log names such a module with `[PRX]`. VSH restarts the console when it cannot load a module that it needs, so choosing Internet Browser restarts the XMB. Speed on a real GPU has not been measured yet. Without drawing, the XMB runs at 40 to 55 frames per second on two slow cores, with sound. With a CPU Vulkan driver in place of the GPU, the same machine reaches about 5 frames per second at 1080p.
+Voice and video chat and the Internet Browser have not been tried yet. The browser needs the larger web engine (`silk_base`, `silk_webkit`, `silk_wk`), which is not translated, and neither are the video editor and the plugins that only games use. The log names such a module with `[PRX]`. VSH restarts the console when it cannot load a module that it needs, so choosing Internet Browser restarts the XMB. Speed on a real GPU has not been measured yet. Without drawing, the XMB runs at 40 to 55 frames per second on two slow cores, with sound. With a CPU Vulkan driver in place of the GPU, the same machine reaches about 5 frames per second at 1080p.
 
 Closing the window counts as turning the console off. If the program is killed instead, VSH reports an improper shutdown at the next start and offers to restart. Restarting shuts VSH down, then starts the program again with the same command line.
 
