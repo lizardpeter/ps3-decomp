@@ -570,12 +570,12 @@ bool VshFs::trust_service(guest_image *memory)
     if (missing)
         return false;
     fs::path pin = file;
-    char digest[41]{}, name[18]{};
+    char digest[41]{}, name[18]{}, key[41]{};
     unsigned subject = 0;
     if (std::FILE *text = std::fopen(pin.replace_extension(".pin").string().c_str(), "r")) {
-        const int found = std::fscanf(text, "%40[0-9a-f] %8x\n%17[^\n]", digest, &subject, name);
+        const int found = std::fscanf(text, "%40[0-9a-f] %8x\n%17[^\n] %40[0-9a-f]", digest, &subject, name, key);
         std::fclose(text);
-        if (found != 3 || std::strlen(digest) != 40 || std::strlen(name) != 17)
+        if (found != 4 || std::strlen(digest) != 40 || std::strlen(name) != 17 || std::strlen(key) != 40)
             return false;
     } else {
         return false;
@@ -583,10 +583,18 @@ bool VshFs::trust_service(guest_image *memory)
     constexpr uint32_t entry = 0x7023c0 + 4 * 0x30; /* CA05: flag, path, offset, size, digest, subject */
     if (guest_read(memory, entry, 8) != 0x10)
         return false;
+    /* The keys of eight kinds of signed document, 24 bytes apart. VSH keeps them XORed (0x22c698). */
+    constexpr uint32_t document_keys = 0x683fa0;
+    uint8_t *keys = guest_span(memory, document_keys, 8 * 24, false);
+    if (!keys)
+        return false;
     for (uint32_t i = 0; i < 20; ++i) {
         unsigned byte = 0;
         std::sscanf(digest + i * 2, "%2x", &byte);
         guest_write(memory, entry + 0x14 + i, 1, byte);
+        std::sscanf(key + i * 2, "%2x", &byte);
+        for (uint32_t kind = 0; kind < 8; ++kind)
+            keys[kind * 24 + i] = static_cast<uint8_t>(byte ^ 0x7f);
     }
     guest_write(memory, entry + 0x28, 4, subject);
     service_root_ = std::move(file);
@@ -781,6 +789,16 @@ uint32_t VshFs::truncate_file(uint32_t fd, uint64_t size)
     std::error_code error;
     fs::resize_file(item->host_path, size, error);
     return error ? file_error(error) : 0;
+}
+
+uint32_t VshFs::host_file(const std::string &path, fs::path &host, bool &writable) const
+{
+    ResolvedPath resolved;
+    if (const auto result = resolve_path(path, true, resolved))
+        return result;
+    host = std::move(resolved.host);
+    writable = resolved.writable;
+    return 0;
 }
 
 uint32_t VshFs::truncate_path(guest_image *memory, uint64_t address, uint64_t size, bool only_grow)

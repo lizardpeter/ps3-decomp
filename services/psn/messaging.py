@@ -122,7 +122,10 @@ class Hub:
                         session.open(element)
                     continue
                 depth -= 1
-                if depth == 0:
+                if depth == 0:  # signing off: the console waits for the same from this side
+                    self.leave(session)
+                    session.send("</stream:stream>")
+                    await session.writer.drain()
                     return
                 if depth == 1:
                     size = 0

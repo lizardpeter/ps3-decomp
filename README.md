@@ -51,7 +51,7 @@ python tools/build_vsh.py work/vsh.elf --sdk /path/to/ps3recomp --boot-utility-e
 
 The host maps the original PRX modules, links their imports (preserving unresolved weak imports), executes their start and stop routines, draws with Vulkan (or in software), and boots all the way into the live **PlayStation 3 4.93 XMB dashboard** (with all 10 `explore_category_*` modules, vertical/horizontal navigation, and submenu entry). The `--dev-flash`, `--dev-flash2`, `--dev-flash3`, and `--dev-hdd0` directories back guest filesystem operations (`/dev_flash` is read-only).
 
-The complete XMB needs every module pinned in `tools/vsh_lift.py`, each converted to ELF and passed with its own `--prx-elf`. Lifting all 196 takes about 15 minutes and needs more than 8 GB of memory (16 GB of RAM or swap is enough). Pass `--cpu x86-64-v3` when the machine that will run the build has AVX2: the software renderer and the SPUs are much faster with it.
+The complete XMB needs every module pinned in `tools/vsh_lift.py`, each converted to ELF and passed with its own `--prx-elf`. Lifting all 197 takes about 15 minutes and needs more than 8 GB of memory (16 GB of RAM or swap is enough). Pass `--cpu x86-64-v3` when the machine that will run the build has AVX2: the software renderer and the SPUs are much faster with it.
 
 ### Display output and first boot
 
@@ -111,7 +111,9 @@ python3 services/psn/server.py
 
 `accounts.py` writes the account into the console user's settings, and VSH signs in by itself. The password is random and is worth nothing anywhere else. A second account (without `--registry`) can be a friend.
 
-What works: signing in, the profile and avatar, friends with their presence, friend requests, messages, the block list, and What's New. Put your own entries in `work/psn/news.json`: `[{"name": "Title", "text": "Description"}]`. Trophies, the Store, and online play are not there yet.
+What works: signing in, the profile and avatar, friends with their presence, friend requests, messages, the block list, trophies, What's New, and the Internet Connection Test. Put your own entries in `work/psn/news.json`: `[{"name": "Title", "text": "Description"}]`. The Store and online play are not there yet.
+
+The service keeps each account's trophies, and Sync with Server exchanges them with the console. The titles' names and pictures are in the games' own trophy files, which the service does not have, so a title that was never played on this console cannot be shown.
 
 The service makes its own certificates. VSH pins its root certificates, so the host puts the service's root in place of one of them, in memory only: its file, its digest and its name (`VshFs::trust_service`). Without `work/psn/ca.pem`, nothing is changed.
 
@@ -160,7 +162,7 @@ Useful headless / debugging environment variables:
 - `PS3_VSH_SPU_TRACE=1` — log SPU thread exits and interrupt mailbox calls.
 - `PS3_VSH_SPU_CHECK=1` — report SPU code that has no translation. `PS3_VSH_SPU_INTERPRET=1` interprets all of it.
 
-`tests/rsx_test.cpp` checks the renderers on hand-assembled programs, and with `--vulkan` runs every shader instruction with random operands on both. `tests/execution_lock_test.cpp` checks that PPU threads never end up waiting for each other. `tests/spu_test.cpp` checks the SPUs, including atomics between two threads. `tests/spu_native_test.cpp` runs the translated SPU programs from random states and compares registers, memory and channel operations with the interpreter. `tests/audio_test.cpp` plays a tone through the audio ring and checks what a sound device gets, at several rates. The first comment of each has the build command.
+`tests/rsx_test.cpp` checks the renderers on hand-assembled programs, and with `--vulkan` runs every shader instruction with random operands on both. `tests/execution_lock_test.cpp` checks that PPU threads never end up waiting for each other. `tests/spu_test.cpp` checks the SPUs, including atomics between two threads. `tests/spu_native_test.cpp` runs the translated SPU programs from random states and compares registers, memory and channel operations with the interpreter. `tests/pfd_test.cpp` checks the protected file databases that trophies are kept in. `tests/audio_test.cpp` plays a tone through the audio ring and checks what a sound device gets, at several rates. The first comment of each has the build command.
 
 ## Prepare the original XMB modules
 

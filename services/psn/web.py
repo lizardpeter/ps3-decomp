@@ -10,6 +10,7 @@ import urllib.parse
 import community
 import feeds
 import ticket
+import trophies
 
 LOG = logging.getLogger("psn")
 
@@ -45,8 +46,8 @@ def update_list() -> bytes:
 
 
 class Web:
-    def __init__(self, store, key: bytes):
-        self.store, self.key = store, key
+    def __init__(self, store, key: bytes, document_key: bytes):
+        self.store, self.key, self.document_key = store, key, document_key
 
     async def connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         try:
@@ -95,8 +96,10 @@ class Web:
                 return Reply(200, bytes(2 << 20), "application/octet-stream")
             if name in ("trial.txt", "post", "post_128"):
                 return Reply(200, b"ok")
+        if document := trophies.status(request.path):
+            return Reply(200, community.signed(document, self.document_key), "text/xml;charset=UTF-8")
         if ".community." in request.host:
-            if reply := community.answer(request, self.store, self.key):
+            if reply := trophies.answer(request, self.store, self.key) or community.answer(request, self.store, self.key):
                 return Reply(*reply)
         if request.path.startswith("/nsx/"):
             if reply := feeds.answer(request, self.store.path.parent):

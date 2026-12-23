@@ -44,7 +44,7 @@ async def serve(args):
     loop = asyncio.get_running_loop()
     for port in (3478, 3479):
         await loop.create_datagram_endpoint(lambda port=port: stun.Stun(port), local_addr=(args.host, port + args.port_offset))
-    site = web.Web(store, key)
+    site = web.Web(store, key, authority.document_key)
     hub = messaging.Hub(store, key)
     chat = authority.server("a1.us.np.communication.playstation.net")
     for port, handler, secure in ((80, site.connection, None), (443, site.connection, context), (5223, hub.connection, chat)):

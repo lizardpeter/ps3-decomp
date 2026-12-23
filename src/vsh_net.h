@@ -68,6 +68,14 @@ private:
         int32_t error{}; /* the guest's error number */
         std::vector<uint8_t> input, output;
     };
+    /* What the kernel keeps for each thread that uses the network (0x11a330). An event ends the wait the thread is in, or
+     * the next one it starts. */
+    struct Context {
+        static constexpr uint32_t socket_aborted = 4, thread_aborted = 8;
+        uint32_t events{};
+        bool waiting{};
+        uint32_t socket{}; /* the last one its call looked up */
+    };
     struct Interface {
         uint32_t address{}, mask{}, broadcast{};
         uint16_t flags{};
@@ -79,6 +87,7 @@ private:
 
     static int64_t fail(int32_t error) { return -static_cast<int64_t>(error); }
     Socket *find(uint64_t id);
+    int64_t abort(uint32_t type, uint64_t object, uint32_t flags);
     int64_t open_socket(int32_t family, int32_t type, int32_t protocol);
     Result receive(Socket &socket, uint64_t buffer, uint32_t size, uint32_t flags, uint64_t from, uint64_t from_size, bool expired);
     Result send(Socket &socket, const std::vector<uint8_t> &data, uint32_t flags, uint32_t address, uint16_t port, bool expired);
@@ -112,7 +121,7 @@ private:
     std::map<uint32_t, std::shared_ptr<Socket>> sockets_;
     std::map<std::string, Interface> interfaces_;
     std::map<int32_t, std::string> strings_; /* resolv.conf and the DHCP names, by infoctl command */
-    std::map<uint32_t, bool> aborts_;        /* threads that wait, and whether their wait was aborted */
+    std::map<uint32_t, Context> contexts_;   /* by thread */
     uint16_t next_port_ = 49152;
     uint32_t next_id_ = 1;
     bool log_{}, changed_{};

@@ -32,10 +32,10 @@ namespace {
 
 /* Error numbers of the guest's BSD network stack. */
 enum {
-    error_bad_file = 9, error_fault = 14, error_invalid = 22, error_pipe = 32, error_again = 35, error_in_progress = 36,
-    error_already = 37, error_no_option = 42, error_unsupported = 45, error_family = 47, error_unavailable = 49,
+    error_no_entry = 2, error_interrupted = 4, error_bad_file = 9, error_fault = 14, error_invalid = 22, error_pipe = 32,
+    error_again = 35, error_in_progress = 36, error_already = 37, error_no_option = 42, error_unsupported = 45, error_family = 47, error_unavailable = 49,
     error_unreachable = 51, error_aborted = 53, error_reset = 54, error_connected = 56, error_not_connected = 57,
-    error_timed_out = 60, error_refused = 61, error_interrupted = 4,
+    error_timed_out = 60, error_refused = 61,
 };
 enum { family_inet = 2, family_route = 17, family_link = 18 };
 enum { type_stream = 1, type_datagram = 2, type_datagram_p2p = 6, type_arp = 7 };
@@ -269,21 +269,79 @@ uint32_t VshNet::ready(const Socket &socket) const
     return (socket.packets.empty() ? 0u : poll_in | poll_read_normal) | poll_out;
 }
 
+/* sys_net_abort (0x121d60). VSH ends its network threads with it. */
+int64_t VshNet::abort(uint32_t type, uint64_t object, uint32_t flags)
+{
+    const uint32_t id = static_cast<uint32_t>(object);
+    const auto context = contexts_.find(id);
+    if (log_)
+        std::fprintf(stderr, "[NET] abort type %u of 0x%x, flags %u\n", type, id, flags);
+    switch (type) {
+    case 0: { /* a socket: whoever waits for it now, and its next reader or writer (0x126348) */
+        Socket *const socket = find(id);
+        if (!socket)
+            return fail(error_bad_file);
+        bool waits = false;
+        for (auto &[thread, other] : contexts_)
+            if (other.waiting && other.socket == id) {
+                other.events |= Context::socket_aborted;
+                waits = true;
+            }
+        if (flags & 1 && !waits)
+            return fail(error_no_entry);
+        socket->error = error_interrupted;
+        changed_ = true;
+        return 0;
+    }
+    case 1: { /* a thread: its wait, or else the next one (0x11a8f4) */
+        if (context == contexts_.end())
+            return fail(error_fault);
+        const Socket *const socket = context->second.waiting ? find(context->second.socket) : nullptr;
+        if (flags & 1 && !(socket && socket->remote_port == 53)) /* only a name lookup */
+            return fail(error_no_entry);
+        context->second.events |= Context::thread_aborted;
+        changed_ = true;
+        return 0;
+    }
+    case 2: /* take that back (0x11a7f4) */
+        if (context == contexts_.end())
+            return 0;
+        return std::exchange(context->second.events, context->second.events & ~Context::thread_aborted) & Context::thread_aborted;
+    case 3: /* the thread is done with the network (0x11adf8) */
+        if (context == contexts_.end())
+            return 0;
+        if (context->second.waiting) {
+            context->second.events |= Context::thread_aborted;
+            changed_ = true;
+        } else
+            contexts_.erase(context);
+        return 1;
+    case 4: { /* close every socket (0x123c94) */
+        const int64_t count = static_cast<int64_t>(sockets_.size());
+        for (auto &[number, socket] : sockets_)
+            close(*socket);
+        sockets_.clear();
+        changed_ = true;
+        wake();
+        return count;
+    }
+    default: return fail(error_invalid);
+    }
+}
+
 VshNet::Result VshNet::call(uint64_t number, const uint64_t *args, uint32_t thread, bool expired)
 {
     const std::lock_guard lock(mutex_);
+    Context &context = contexts_[thread];
+    if (std::exchange(context.waiting, false) && std::exchange(context.events, 0))
+        return {fail(error_interrupted), false, 0};
     const auto blocking = [&](Result result) {
-        /* `aborts_` has the threads that wait now, and whether the wait was aborted. An abort at any other time has no
-         * effect: the kernel only walks the list of waits (0x11adf8). */
-        const auto wait = aborts_.find(thread);
-        const bool aborted = wait != aborts_.end() && wait->second;
-        if (result.blocked && !aborted) {
-            aborts_.emplace(thread, false);
+        if (!result.blocked)
             return result;
-        }
-        if (wait != aborts_.end())
-            aborts_.erase(wait);
-        return result.blocked ? Result{fail(error_interrupted), false, 0} : result;
+        if (std::exchange(context.events, 0))
+            return Result{fail(error_interrupted), false, 0};
+        context.waiting = true;
+        return result;
     };
     const auto done = [](int64_t value) { return Result{value, false, 0}; };
     if (number >= 717 && number <= 720)
@@ -292,15 +350,7 @@ VshNet::Result VshNet::call(uint64_t number, const uint64_t *args, uint32_t thre
     case 713: return done(open_socket(static_cast<int32_t>(args[0]), static_cast<int32_t>(args[1]), static_cast<int32_t>(args[2])));
     case 715: return blocking(poll(args[0], static_cast<int32_t>(args[1]), static_cast<int32_t>(args[2]), expired));
     case 716: return blocking(select(args, expired));
-    case 721: /* sys_net_abort: 3 is one thread's calls */
-        if (args[0] == 3) {
-            if (const auto wait = aborts_.find(static_cast<uint32_t>(args[1])); wait != aborts_.end())
-                wait->second = true;
-        } else if (args[0] == 1)
-            if (Socket *socket = find(args[1]))
-                socket->error = error_interrupted;
-        changed_ = true;
-        return done(0);
+    case 721: return done(abort(static_cast<uint32_t>(args[0]), args[1], static_cast<uint32_t>(args[2])));
     case 722: return done(infoctl(static_cast<int32_t>(args[0]), args[1]));
     case 723: return done(control(args[0], static_cast<uint32_t>(args[1]), args[2], static_cast<int32_t>(args[3])));
     case 725: return done(sysctl(args));
@@ -311,6 +361,7 @@ VshNet::Result VshNet::call(uint64_t number, const uint64_t *args, uint32_t thre
     Socket *const socket = find(args[0]);
     if (!socket)
         return done(fail(error_bad_file));
+    context.socket = static_cast<uint32_t>(args[0]);
     const auto address = [&](uint64_t at, uint32_t &ip, uint16_t &port) {
         const std::vector<uint8_t> data = copy_in(at, 16);
         if (data.empty())

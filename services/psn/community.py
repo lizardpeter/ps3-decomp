@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
+import hmac
 import logging
 import struct
 import xml.etree.ElementTree as ET
@@ -28,6 +30,12 @@ def document(root: ET.Element) -> bytes:
 
 def failure(root: str, code: str) -> bytes:
     return document(ET.Element(root, result=code))
+
+
+def signed(body: bytes, key: bytes) -> bytes:
+    """The documents on static-resource start with an HMAC of the rest, filled up to 64 byte blocks (0x22c698)."""
+    digest = hmac.new(key, body + bytes(-len(body) % 64), hashlib.sha1).hexdigest()
+    return f"<!--Sce-Np-Signature: {digest}-->\n".encode() + body
 
 
 def profile(account: dict) -> bytes:

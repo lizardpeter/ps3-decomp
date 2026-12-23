@@ -53,7 +53,10 @@ class Authority:
         self.certificate = x509.load_pem_x509_certificate(ca.read_bytes())
         # VSH keeps the SHA-1 of each root certificate's file, and finds an issuer by a hash of its name.
         subject = hashlib.md5(self.certificate.subject.public_bytes()).digest()[3::-1]
-        (state / "ca.pin").write_text(f"{hashlib.sha1(ca.read_bytes()).hexdigest()} {subject.hex()}\n{ROOT}\n")
+        # Some documents carry a signature instead: an HMAC with a key that VSH has. This is the service's own key for it.
+        self.document_key = hashlib.sha1(b"documents" + key.read_bytes()).digest()
+        (state / "ca.pin").write_text(f"{hashlib.sha1(ca.read_bytes()).hexdigest()} {subject.hex()}\n{ROOT}\n"
+                                      f"{self.document_key.hex()}\n")
         self.hosts = state / "hosts" / self.certificate.fingerprint(hashes.SHA256()).hex()[:12]
 
     @staticmethod

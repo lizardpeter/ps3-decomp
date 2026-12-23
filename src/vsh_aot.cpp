@@ -1,6 +1,7 @@
 #include "vsh_aot.h"
 #include "vsh_prx.h"
 #include "vsh_fs.h"
+#include "vsh_pfd.h"
 #include "vsh_av.h"
 #include "vsh_rsx.h"
 #include "execution_lock.h"
@@ -105,6 +106,7 @@ struct Dispatch {
     unsigned completed_constructors{};
     VshPrxRegistry prx{};
     VshFs fs{};
+    VshPfd pfd{};
     std::map<uint32_t, std::vector<EventMessage>> event_queues;
     std::vector<uint8_t> uart_rx_queue;
     VshAvManager av{};
@@ -1545,6 +1547,9 @@ extern "C" void lv2_syscall(ppu_context *ctx)
     case 847:
         ctx->gpr[3] = active->fs.truncate_path(active->memory, ctx->gpr[3], ctx->gpr[4], true);
         std::printf("LV2 847 reserve %" PRIu64 " bytes: 0x%08" PRIx64 "\n", ctx->gpr[4], ctx->gpr[3]);
+        break;
+    case 861:
+        ctx->gpr[3] = active->pfd.call(active->memory, active->fs, &ctx->gpr[3]);
         break;
     case 832:
         ctx->gpr[3] = active->fs.truncate_file(object, ctx->gpr[4]);
