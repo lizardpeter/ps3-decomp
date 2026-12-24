@@ -701,7 +701,7 @@ KNOWN_PRX = {
     "libm2aacdec.elf": ("libm2aacdec", "/dev_flash/sys/internal/libm2aacdec.sprx",
         0x09620000, "f66fb481902f6a099a3f5561a8d89eb5b7cb3c7fe79d02a558b2fa1412a80a04",
         2000000),
-    "libvpost.elf": ("libvpost", "/dev_flash/sys/external/libvpost.sprx",
+    "libvpost.elf": ("libvpost", "/dev_flash/sys/internal/libvpost.sprx",
         0x09730000, "ae23adc74c319da8b552264187293f6f76e34387193b1d37665c1eb96c285db8",
         2000000),
     "edy_plugin.elf": ("edy_plugin", "/dev_flash/vsh/module/edy_plugin.sprx",
@@ -841,6 +841,33 @@ KNOWN_PRX = {
         2000000),
     "silk_npflashplayer.elf": ("silk_npflashplayer", "/dev_flash/vsh/module/silk_npflashplayer.sprx",
         0x027d0000, "32c875ae6ceaf04b4259ddd1c02067338deda2664890d31fef8ae6e44cb19290",
+        2000000),
+    "videoeditor_plugin.elf": ("videoeditor_plugin", "/dev_flash/vsh/module/videoeditor_plugin.sprx",
+        0x02a20000, "db8773c2e6f07de58190cb9ee61ba7bcc2f63edfa43686fa2f96dadfaa2fbf1c",
+        2000000),
+    "libavcenc.elf": ("libavcenc", "/dev_flash/sys/external/libavcenc.sprx",
+        0x03230000, "8aad5cbdcd841989d5e132d08af73ce5a7015710fede0b3b218f5173aa72a441",
+        2000000),
+    "libsail_rec.elf": ("libsail_rec", "/dev_flash/sys/external/libsail_rec.sprx",
+        0x033f0000, "6ec5a6b04ca8f36dfbdda35b7eb81fce342953291b7c59c97b63cfa7f493de0e",
+        2000000),
+    "libsail.elf": ("libsail", "/dev_flash/sys/external/libsail.sprx",
+        0x034f0000, "ac33b80980d45113d887c868ff02619dc145e8a80bc102749a31fbd750431bbb",
+        2000000),
+    "libvpost2.elf": ("libvpost2", "/dev_flash/sys/external/libvpost2.sprx",
+        0x03530000, "a2abb182353afb44ba1aec43c8b9116e5d973ed4557717259ed6d3300e6b9c97",
+        2000000),
+    "libmp4.elf": ("libmp4", "/dev_flash/sys/external/libmp4.sprx",
+        0x03480000, "65b402c1972d7ffce19dc2ea8712b14f59690e976d6dc757c9ee10b2a2cadfe5",
+        2000000),
+    "libm4hdenc.elf": ("libm4hdenc", "/dev_flash/sys/external/libm4hdenc.sprx",
+        0x035b0000, "53949bf61ca9dbef81456cf46d6a0c4e35ee0b99929ca03d3a1c09ffb7939a78",
+        2000000),
+    "libapostsrc_mini.elf": ("libapostsrc_mini", "/dev_flash/sys/external/libapostsrc_mini.sprx",
+        0x035f0000, "d3de6b8e739b4d762ee152bcb34c5bda6ed42875f908019f621e03d4a0acf209",
+        2000000),
+    "libsail_avi.elf": ("libsail_avi", "/dev_flash/sys/external/libsail_avi.sprx",
+        0x03620000, "6f492d85a86d9246908d11859e210abd46c6b7e8ff6b365e80eb3226c17a4cb5",
         2000000),
     "ycon_manual_plugin.elf": ("ycon_manual_plugin", "/dev_flash/vsh/module/ycon_manual_plugin.sprx",
         0x0c070000, "e9fa76c55543916d0435198103209a5fbb96d2df65e5318d6e4d7af333b2134b",
@@ -1264,6 +1291,7 @@ def main():
                         help="include direct control flow of an additional guest entry")
     args = parser.parse_args()
     sys.path.insert(0, str((args.sdk / "tools").resolve()))
+    from ppu_join import JUMP, Joiner
     from ppu_lifter import LiftedFunction, PPULifter, disassemble_bytes
 
     class CheckedLifter(PPULifter):
@@ -1650,12 +1678,16 @@ def main():
     from bisect import bisect_right
     sorted_ranges = sorted(ranges)
     range_starts = [s for s, _ in sorted_ranges]
+    refs_from_host = (startup_entries | worker_entries | prx_entries | post_audio_entries | late_boot_entries
+                      | xreg_post_entries | vsh_subsys_entries | avset_entries | video_entries | av_post_entries
+                      | hid_sys_entries | vsh_core_entries | vsh_index_entries | vsh_boot2_entries | paf_entries | gcm_entries
+                      | paf_ui_entries | paf_text_entries | sysutil_entries | paf_rco_entries | mms_db_entries | np_entries | {0x60c710, 0x10390})  # where the runtime starts, and goes on
     while True:
         emitted = {function.start_addr for function in lifter.functions}
         continuations = {
             function.fallthrough_to for function in lifter.functions if function.fallthrough_to
         }
-        refs = (lifter.call_targets | lifter.branch_targets | continuations | startup_entries | worker_entries | prx_entries | post_audio_entries | late_boot_entries | xreg_post_entries | vsh_subsys_entries | avset_entries | video_entries | av_post_entries | hid_sys_entries | vsh_core_entries | vsh_index_entries | vsh_boot2_entries | paf_entries | gcm_entries | paf_ui_entries | paf_text_entries | sysutil_entries | paf_rco_entries | mms_db_entries | np_entries) - emitted
+        refs = (lifter.call_targets | lifter.branch_targets | continuations | refs_from_host) - emitted
         entries = []
         for target in sorted(refs):
             idx = bisect_right(range_starts, target) - 1
@@ -1671,35 +1703,18 @@ def main():
     emitted = {function.start_addr for function in lifter.functions}
     missing = sorted((lifter.call_targets | lifter.branch_targets) - emitted)
     header = lifter.emit_header()
-    header = re.sub(
-        r"#define VM_RAW_LD\(T, ea\)[^\n]*",
-        'extern void vm_raw_read_bytes(uint64_t, void*, size_t);\n'
-        'extern void vm_raw_write_bytes(uint64_t, const void*, size_t);\n'
-        '#define VM_RAW_LD(T, ea) ({ T _v; vm_raw_read_bytes((ea), &_v, sizeof(T)); _v; })',
-        header,
-        count=1,
-    )
-    header = re.sub(
-        r"#define VM_RAW_ST\(T, ea, val\)[^\n]*",
-        '#define VM_RAW_ST(T, ea, val) do { T _v = (val); vm_raw_write_bytes((ea), &_v, sizeof(T)); } while (0)',
-        header,
-        count=1,
-    )
+    # The runtime's own memory access, in place of the lifter's.
+    header, count = re.subn(
+        r"/\* Memory access helpers \(provided by runtime\) \*/.*?(?=/\* Syscall handler \*/)",
+        '#include "guest_access.h"\n\n', header, count=1, flags=re.S)
+    header, tail = re.subn(
+        r"\n\} ppu_context;", "\n    void   (*tail)(struct ppu_context *); /* continues after a return, or null */"
+        "\n} ppu_context;", header, count=1)
+    if count != 1 or tail != 1:
+        raise ValueError("unexpected header from the lifter")
 
     def adapt(code):
-        """The runtime's own memory access and stops, in place of the lifter's."""
-        code = code.replace(
-            'uint8_t* m = vm_base + (uint32_t)(ea & ~0xFULL); const uint8_t* s =',
-            'uint8_t* m = vm_host_ptr((uint32_t)(ea & ~0xFULL), 16, true); const uint8_t* s =',
-        )
-        code = code.replace(
-            'uint8_t* m = vm_base + (uint32_t)(ea & ~0xFULL);',
-            'uint8_t* m = vm_host_ptr((uint32_t)(ea & ~0xFULL), 16, false);',
-        )
-        code = code.replace(
-            'memset(vm_base + (uint32_t)ea, 0, 128);',
-            'memset(vm_host_ptr((uint32_t)ea, 128, true), 0, 128);',
-        )
+        """The runtime's own stops, in place of the lifter's."""
         return re.sub(
             r"/\* missing continuation 0x([0-9A-F]+): halt \*/ return;",
             r'vsh_aot_stop(ctx, 0x\1u, "unlifted continuation");',
@@ -1711,23 +1726,42 @@ def main():
     by_start = {function.start_addr: function for function in functions}
     starts = sorted(by_start)
     index = {address: i for i, address in enumerate(starts)}
-    preamble, buckets, rest = "\n".join(lifter._preamble_lines()), {}, None
+    tables = {function.end_addr - 4: jtable_targets(image, function.end_addr - 4) for function in functions
+              if image.u32s(function.end_addr - 4, 1)[0] == 0x4e800420}
+    # Any word that is the address of a block may be a pointer to code.
+    addressed = refs_from_host | lifter.call_targets
+    for data in [*(data for _, data in vsh.segments), *(data for _, data in image.modules)]:
+        addressed |= by_start.keys() & set(struct.unpack(f">{len(data) // 4}I", bytes(data[:len(data) & ~3])))
+    successors, packed = {}, {}
     for function in functions:
-        chunks = "\n".join(["", *lifter._function_def_lines(function, by_start, starts, index)]).split("\nvoid func_")
-        if rest is None:
-            preamble += chunks[0]
-        else:
-            rest += chunks[0]
-        for chunk in chunks[1:]:
-            if rest is not None:
-                buckets.setdefault(int(rest[10:18], 16) >> 18, []).append(zlib.compress(adapt(rest.strip()).encode(), 1))
-            rest = "void func_" + chunk
-    buckets.setdefault(int(rest[10:18], 16) >> 18, []).append(zlib.compress(adapt(rest.strip()).encode(), 1))
+        lines = lifter._function_def_lines(function, by_start, starts, index)
+        lines = lines[lines.index("    PPU_MM_SNAP") + 1:len(lines) - 1 - lines[::-1].index("}")]
+        text = adapt("\n".join(lines))
+        successors[function.start_addr] = {int(target, 16) for target in JUMP.findall(text)}
+        packed[function.start_addr] = zlib.compress(text.encode(), 1)
+    joiner = Joiner({function.start_addr: function.end_addr for function in functions},
+                    successors, lifter.call_targets, addressed, tables)
+
+    def body_of(start):
+        return zlib.decompress(packed[start]).decode().split("\n")
+
+    buckets = {}
+    for members in joiner.groups.values():
+        buckets.setdefault(members[0] >> 18, []).append(members)
+    preamble = "\n".join(lifter._preamble_lines())
+    preamble, count = re.subn(
+        r"/\* Each lifted function opens with PPU_MM_SNAP.*?(?=/\* Rotate helpers \*/)", "", preamble, count=1, flags=re.S)
+    preamble, drains = re.subn(
+        r"#define DRAIN_TRAMPOLINE\(ctx\).*?while\(0\)\n",
+        "#define DRAIN_TRAMPOLINE(ctx) while (ctx->tail) { const auto next = ctx->tail; ctx->tail = nullptr; next(ctx); }\n",
+        preamble, count=1, flags=re.S)
+    preamble = preamble.replace('extern "C" uint8_t* vm_base;', "")
+    if count != 1 or drains != 1:
+        raise ValueError("unexpected preamble from the lifter")
     preamble = adapt(preamble.replace(
         '#include "ppu_recomp.h"',
         '#include "ppu_recomp.h"\n#include "vsh_aot.h"\n#include "vsh_prx.h"\n'
-        'extern "C" [[noreturn]] void vsh_aot_stop(ppu_context*, uint64_t, const char*);\n'
-        'extern "C" uint8_t* vm_host_ptr(uint64_t, size_t, bool);',
+        'extern "C" [[noreturn]] void vsh_aot_stop(ppu_context*, uint64_t, const char*);\n',
         1,
     ))
     table = "\n".join(
@@ -1761,7 +1795,7 @@ def main():
     manifest = []
     fn_ref_re = re.compile(r'\bfunc_[0-9A-F]{8}\b')
     for bucket in sorted(buckets):
-        body = "\n\n".join(zlib.decompress(chunk).decode() for chunk in buckets[bucket]) + "\n"
+        body = "\n".join(joiner.function(members, body_of) for members in buckets[bucket]) + "\n"
         refs = sorted(set(fn_ref_re.findall(body)))
         decls = "\n".join(f"void {r}(ppu_context* ctx);" for r in refs)
         if "vsh_aot_spin(ctx);" in body:
@@ -1773,12 +1807,12 @@ def main():
 
     # Every function's address, for calls through pointers, in parts that a compiler can hold.
     parts = {}
-    for function in functions:
-        parts.setdefault(function.start_addr >> 21, []).append(function)
+    for entry in sorted(joiner.entries):
+        parts.setdefault(entry >> 21, []).append(entry)
     listed = "\n".join(f"extern const vsh_function vsh_functions_{part:02x}[];" for part in sorted(parts))
     for part in sorted(parts):
-        entries = "\n".join(f"void {f.name}(ppu_context*);" for f in parts[part]), "\n".join(
-            f"    {{0x{f.start_addr:08x}u, {f.name}}}," for f in parts[part])
+        entries = "\n".join(f"void func_{entry:08X}(ppu_context*);" for entry in parts[part]), "\n".join(
+            f"    {{0x{entry:08x}u, func_{entry:08X}}}," for entry in parts[part])
         table_name = f"table_{part:02x}.cpp"
         lifter.write_if_changed(str(shards_dir / table_name), (
             f'#include "ppu_recomp_base.h"\n#include "vsh_aot.h"\n\n{entries[0]}\n\n'

@@ -206,6 +206,14 @@ void VshSpu::Thread::fault(const char *what, uint32_t ea, uint32_t size)
 template <typename Ready> void VshSpu::Thread::wait(Ready ready)
 {
     auto pause = std::chrono::microseconds(20);
+#ifdef _WIN32
+    /* The shortest wait there is 1 ms, which is long for an SPU that only waits for a line of memory to change. */
+    for (const auto until = Clock::now() + std::chrono::microseconds(60); Clock::now() < until;) {
+        if (stop_requested() || ready())
+            return;
+        std::this_thread::yield();
+    }
+#endif
     while (!stop_requested() && !ready()) {
         std::unique_lock lock(mailbox);
         arrived.wait_for(lock, pause);

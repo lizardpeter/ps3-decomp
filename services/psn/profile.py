@@ -158,12 +158,40 @@ def account_data(account: dict) -> bytes:
     return several(0x16, [part(0x16, wallet)]) + part(0x5e, who_) + part(0x5f, bytes(60))
 
 
+SERVICES, GAMES, VIDEOS = 0x71, 1, 2
+managed: dict[str, str] = {}     # the online ID that Account Management is open for
+
+
 def native(call: str, form: dict[str, str], store) -> bytes | None:
     if call == "authenticate":
         account = store.check(form.get("username", ""), form.get("password", ""))
+        if account:
+            managed["online_id"] = account["online_id"]
         LOG.info("account management for %s: %s", form.get("username"), "accepted" if account else "refused")
         return bytes(4) + account_data(account) if account else bytes((0, 0x14, 0, 0))
-    return bytes(4) if call == "delSess" else None
+    if call == "delSess":
+        managed.clear()
+        return bytes(4)
+    account = store.by_online_id(managed.get("online_id", ""))
+    if not account:
+        return None
+    if call == "getOptIn":      # mail from the network, and from its partners (0xd8b18)
+        return bytes(4) + part(0x68, struct.pack(">II", *account.get("mail_from", (0, 0))))
+    if call == "setOptIn":
+        store.change(account["online_id"], mail_from=[int(form.get(flag, "").lower() in ("true", "1", "yes"))
+                                                      for flag in ("scexOptinFlag", "affiliatesOptinFlag")])
+        return bytes(4)
+    if call == "getWalOpt":     # adding money to the wallet by itself: off (0xd89f0)
+        return bytes(4) + part(0x69, bytes(8))
+    if call == "getCnslAct":
+        # How many consoles are activated for each kind of content, and whether this one is (0xd83dc). None are:
+        # there is nothing to buy here that would need it.
+        return bytes(4) + several(0x74, [part(0x74, struct.pack(">IIIII", kind, 0, 0, 0, 0)) for kind in (GAMES, VIDEOS)])
+    if call == "getTranHist":   # the periods that have purchases (0xdc860)
+        return bytes(4) + several(0x6b, [])
+    if call == "getSrvs":       # services that renew themselves (0xdd350)
+        return bytes(4) + part(2, struct.pack(">HHHH", SERVICES, 0, 0, 0))
+    return None
 
 
 def xml(root: ET.Element) -> tuple[int, bytes, str]:

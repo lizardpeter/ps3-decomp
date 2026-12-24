@@ -12,6 +12,7 @@
 #include "vsh_spu.h"
 #include "spu_native.h"
 #include "vsh_display.h"
+#include "guest_fault.h"
 #include "ppu_recomp_base.h"
 
 #include <algorithm>
@@ -190,17 +191,6 @@ void Changes::notify_all()
 
 }
 
-extern "C" {
-uint8_t *vm_base;
-int vm_inline_ok;
-int vm_inline_st_ok;
-uint32_t ppu_vm_size;
-uint32_t ppu_hle_inject_base;
-uint32_t g_barrier_sync_watch;
-uint32_t g_null_sweep_hi;
-const unsigned char *g_spu_coh_bits;
-PPU_THREAD_LOCAL void (*g_trampoline_fn)(void *);
-}
 
 extern "C" [[noreturn]] void vsh_aot_stop(ppu_context *ctx, uint64_t address, const char *reason)
 {
@@ -216,111 +206,27 @@ extern "C" [[noreturn]] void vsh_aot_stop(ppu_context *ctx, uint64_t address, co
     std::longjmp(current->halt, 1);
 }
 
-/* Every guest load and store comes through here, so pages with a direct host address go first. */
-static uint8_t *const *read_pages, *const *write_pages;
-
-template <typename T>
-static T swapped(T value)
+extern "C" void vm_rsx_put_written()
 {
-    if constexpr (sizeof(T) == 8)
-        return __builtin_bswap64(value);
-    else if constexpr (sizeof(T) == 4)
-        return __builtin_bswap32(value);
-    else if constexpr (sizeof(T) == 2)
-        return __builtin_bswap16(value);
-    else
-        return value;
+    active->rsx_kick.notify_one();
 }
 
-template <typename T>
-static inline T read_memory(uint64_t address)
+/* A guest access to memory that isn't mapped, or a write to read-only memory. */
+[[noreturn]] static void stop_at_guest_fault()
 {
-    if (const uint8_t *data = guest_page_span(read_pages, address, sizeof(T))) [[likely]] {
-        T value;
-        std::memcpy(&value, data, sizeof value);
-        return swapped(value);
-    }
-    const uint64_t value = guest_read(active->memory, address, sizeof(T));
-    if (active->memory->faulted)
-        vsh_aot_stop(&current->cpu, current->cpu.cia, "guest read fault");
-    return static_cast<T>(value);
-}
-
-template <typename T>
-static inline void write_memory(uint64_t address, T value)
-{
-    if (uint8_t *data = guest_page_span(write_pages, address, sizeof(T))) [[likely]] {
-        value = swapped(value);
-        std::memcpy(data, &value, sizeof value);
-        return;
-    }
-    guest_write(active->memory, address, sizeof(T), value);
-    if (active->memory->faulted)
-        vsh_aot_stop(&current->cpu, current->cpu.cia, "guest write fault");
-}
-
-extern "C" uint8_t vm_read8(uint64_t address) { return read_memory<uint8_t>(address); }
-extern "C" uint16_t vm_read16(uint64_t address) { return read_memory<uint16_t>(address); }
-extern "C" uint32_t vm_read32(uint64_t address) { return read_memory<uint32_t>(address); }
-extern "C" uint64_t vm_read64(uint64_t address) { return read_memory<uint64_t>(address); }
-extern "C" void vm_write8(uint64_t address, uint8_t value) { write_memory(address, value); }
-extern "C" void vm_write16(uint64_t address, uint16_t value) { write_memory(address, value); }
-extern "C" void vm_write32(uint64_t address, uint32_t value)
-{
-    write_memory(address, value);
-    if (address == rsx_put) [[unlikely]]
-        active->rsx_kick.notify_one();
-}
-extern "C" void vm_write64(uint64_t address, uint64_t value) { write_memory(address, value); }
-
-extern "C" void vm_raw_read_bytes(uint64_t address, void *dst, size_t size)
-{
-    const auto *src = guest_span(active->memory, static_cast<uint32_t>(address), size, false);
-    if (!src) {
-        active->memory->faulted = true;
-        active->memory->fault_address = address;
-        vsh_aot_stop(&current->cpu, current->cpu.cia, "guest read fault");
-    }
-    std::memcpy(dst, src, size);
-}
-
-extern "C" void vm_raw_write_bytes(uint64_t address, const void *src, size_t size)
-{
-    auto *dst = guest_span(active->memory, static_cast<uint32_t>(address), size, true);
-    if (!dst) {
-        active->memory->faulted = true;
-        active->memory->fault_address = address;
-        vsh_aot_stop(&current->cpu, current->cpu.cia, "guest write fault");
-    }
-    std::memcpy(dst, src, size);
-}
-
-extern "C" uint8_t *vm_host_ptr(uint64_t address, size_t size, bool write)
-{
-    auto *ptr = guest_span(active->memory, static_cast<uint32_t>(address), size, write);
-    if (!ptr) {
-        active->memory->faulted = true;
-        active->memory->fault_address = address;
-        vsh_aot_stop(&current->cpu, current->cpu.cia, write ? "guest write fault" : "guest read fault");
-    }
-    return ptr;
-}
-
-/* Guest code and memory accesses run under the same execution lock. */
-extern "C" int ppu_stwcx32(uint64_t address, uint32_t expected, uint32_t value)
-{
-    if (vm_read32(address) != expected)
-        return 0;
-    vm_write32(address, value);
-    return 1;
-}
-
-extern "C" int ppu_stdcx64(uint64_t address, uint64_t expected, uint64_t value)
-{
-    if (vm_read64(address) != expected)
-        return 0;
-    vm_write64(address, value);
-    return 1;
+    uint32_t nearest = 0;
+    uintptr_t code = 0;
+    for (const vsh_function *const *table = vsh_function_tables; *table; ++table)
+        for (const vsh_function *function = *table; function->code; ++function)
+            if (const auto start = reinterpret_cast<uintptr_t>(function->code); start <= guest_fault.code && start > code) {
+                code = start;
+                nearest = function->address;
+            }
+    std::fprintf(stderr, "Guest %s of 0x%08" PRIx64 ", at or just before the function 0x%08" PRIx32 " (returns to 0x%08" PRIx64 ")\n",
+                 guest_fault.write ? "write" : "read", guest_fault.address, nearest, current->cpu.lr);
+    active->memory->faulted = true;
+    active->memory->fault_address = guest_fault.address;
+    vsh_aot_stop(&current->cpu, nearest, guest_fault.write ? "guest write fault" : "guest read fault");
 }
 
 extern "C" uint64_t ppu_timebase_now()
@@ -999,6 +905,7 @@ static void worker_entry(Dispatch *state, PpuRunner *worker, uint32_t address)
     active = state;
     current = worker;
     execution_lock = &lock;
+    guest_fault_handler = stop_at_guest_fault;
     worker->entered = true;
     set_host_priority(worker->priority);
     state->changed.notify_all();
@@ -1007,7 +914,7 @@ static void worker_entry(Dispatch *state, PpuRunner *worker, uint32_t address)
     worker->exited = true;
     worker->waiting = WaitKind::none;
     update_urgent_work(state, worker->priority);
-    g_trampoline_fn = nullptr;
+    worker->cpu.tail = nullptr;
     state->changed.notify_all();
 }
 
@@ -1638,9 +1545,8 @@ extern "C" void ps3_indirect_call_to(ppu_context *ctx, uint32_t target)
 static void run_lifted(ppu_context *ctx, uint32_t address)
 {
     ps3_indirect_call_to(ctx, address);
-    while (g_trampoline_fn) {
-        const auto next = g_trampoline_fn;
-        g_trampoline_fn = nullptr;
+    while (const auto next = ctx->tail) {
+        ctx->tail = nullptr;
         next(ctx);
     }
 }
@@ -2109,6 +2015,11 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
         std::fputs("VSH executable differs from the generated startup code\n", stderr);
         return false;
     }
+    want_precise_timers();
+    if (!image->space) {
+        std::fputs("This needs 4 GB of free address space\n", stderr);
+        return false;
+    }
     Dispatch state;
     state.memory = image;
     state.lv2 = lv2;
@@ -2141,8 +2052,10 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
         active = &state;
         wake_network();
     });
-    read_pages = image->read_pages;
-    write_pages = image->write_pages;
+    for (size_t i = 0; i < image->count; ++i)
+        guest_protect(image, image->regions[i].base);
+    watch_guest_faults(image->space);
+    guest_fault_handler = stop_at_guest_fault;
     active = &state;
     current = &state.main;
     current->id = LV2_BOOT_MAIN_PPU_ID;
@@ -2159,7 +2072,6 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
     thread->pc = state.stop_pc;
     thread->lr = current->cpu.lr;
     thread->cr = current->cpu.cr;
-    g_trampoline_fn = nullptr;
     active = nullptr;
     current = nullptr;
     execution_lock = nullptr;

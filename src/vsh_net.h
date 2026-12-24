@@ -120,6 +120,7 @@ private:
     std::function<void()> activity_;
     std::map<uint32_t, std::shared_ptr<Socket>> sockets_;
     std::map<std::string, Interface> interfaces_;
+    std::map<uint32_t, std::vector<uint8_t>> routes_; /* by destination, as sysctl gives them */
     std::map<int32_t, std::string> strings_; /* resolv.conf and the DHCP names, by infoctl command */
     std::map<uint32_t, Context> contexts_;   /* by thread */
     uint16_t next_port_ = 49152;

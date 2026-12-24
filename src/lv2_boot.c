@@ -5,6 +5,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 /* Everything that a system call prints goes through its own decision. */
 static bool quiet;
@@ -16,6 +22,7 @@ static bool quiet;
 #define CELL_ENOMEM UINT32_C(0x80010004)
 #define CELL_ENOSYS UINT32_C(0x80010003)
 #define CELL_ESRCH UINT32_C(0x80010005)
+#define CELL_EIO UINT32_C(0x8001002b)
 #define CELL_ENOENT UINT32_C(0x80010006)
 #define CELL_EDEADLK UINT32_C(0x80010008)
 #define CELL_EPERM UINT32_C(0x80010009)
@@ -25,6 +32,24 @@ static bool quiet;
 #define CELL_EISCONN UINT32_C(0x80010015)
 #define CELL_ENOTCONN UINT32_C(0x80010016)
 #define CELL_EALIGN UINT32_C(0x80010010)
+
+static bool host_random(uint8_t *data, size_t size)
+{
+#ifdef _WIN32
+    /* RtlGenRandom, which has only this name. */
+    const HMODULE library = LoadLibraryA("advapi32.dll");
+    const FARPROC found = library ? GetProcAddress(library, "SystemFunction036") : NULL;
+    BOOLEAN(WINAPI *fill)(void *, ULONG);
+    memcpy(&fill, &found, sizeof fill);
+    return fill && fill(data, (ULONG)size);
+#else
+    FILE *source = fopen("/dev/urandom", "rb");
+    const bool done = source && fread(data, 1, size, source) == size;
+    if (source)
+        fclose(source);
+    return done;
+#endif
+}
 
 /* Every synchronization object starts with its id. Ids are multiples of 0x100, so
  * the low bit marks a free slot. A slot's next object gets a new generation, which
@@ -1778,9 +1803,7 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         uint8_t *buf = size ? guest_span(memory, args[1], size, true) : NULL;
         if (size && !buf)
             return CELL_EFAULT;
-        for (uint32_t i = 0; i < size; ++i)
-            buf[i] = (uint8_t)(0xa5u ^ (i * 37u + 13u));
-        return 0;
+        return host_random(buf, size) ? 0 : CELL_EIO;
     }
     case 866:
         printf(" sys_ss_secure_rtc (0x%" PRIx64 ")\n", args[0]);
@@ -1819,6 +1842,18 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         guest_write(memory, args[0], 8, UINT64_C(0x0000000100840009));
         guest_write(memory, args[0] + 8, 8, UINT64_C(0x1000000000000001));
         return 0;
+    case 871: {
+        printf(" sys_ss_access_control_engine (0x%" PRIx64 ")\n", args[0]);
+        /* The authority ID, from the header of vsh.self: of a process (1), or of this one (2). 3 asks for nothing. */
+        if (args[0] == 1 && args[1] != 1 /* VSH */)
+            return CELL_ESRCH;
+        if (args[0] == 1 || args[0] == 2) {
+            if (!guest_span(memory, args[args[0] == 1 ? 2 : 1], 8, true))
+                return CELL_EFAULT;
+            guest_write(memory, args[args[0] == 1 ? 2 : 1], 8, UINT64_C(0x10700005ff000001));
+        }
+        return 0;
+    }
     case 872:
         puts(" sys_ss_get_open_psid");
         if (!guest_span(memory, args[0], 16, true))

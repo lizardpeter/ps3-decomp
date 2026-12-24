@@ -225,6 +225,7 @@ uint32_t VshPrxRegistry::load_module(guest_image *memory, lv2_boot *lv2, uint64_
         loaded(memory, text.address, text_size);
         loaded(memory, data.address, data.size);
     }
+    guest_protect(memory, text.address);
 
     Exports unused;
     std::vector<Import> imports;

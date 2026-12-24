@@ -20,6 +20,7 @@ struct guest_image {
     uint16_t *page_table;
     /* Host addresses of the 4 KB pages that lie wholly in one region, or null. */
     uint8_t **read_pages, **write_pages;
+    uint8_t *space; /* where guest address 0 is on the host, or null when each region has memory of its own */
     uint32_t generation; /* odd while the regions change */
     struct guest_retired *retired; /* unmapped memory that the RSX may still be reading */
     uint32_t tls_address, tls_file_size, tls_memory_size, malloc_page_size;
@@ -43,6 +44,8 @@ extern "C" {
 bool guest_match_code(struct guest_image *image, uint32_t address, uint32_t size, uint64_t expected);
 bool guest_load_vsh(struct guest_image *image, const char *path);
 bool guest_map(struct guest_image *image, uint32_t address, uint32_t size, bool writable);
+/* Makes a read-only region so for the host as well, once its contents are in place. */
+void guest_protect(struct guest_image *image, uint32_t address);
 bool guest_unmap(struct guest_image *image, uint32_t address);
 /* Frees unmapped memory. The RSX calls it between commands, with the execution lock held. */
 void guest_collect(struct guest_image *image);

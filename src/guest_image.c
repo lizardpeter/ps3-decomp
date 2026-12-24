@@ -1,8 +1,63 @@
+#ifdef __linux__
+#define _DEFAULT_SOURCE /* for madvise */
+#endif
 #include "guest_image.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
+
+/* All guest memory lies in one range of host addresses, as on the PS3, so translated code only adds vm_base to an
+ * address. The range is as large as the guest's address space, but the host only gives memory to what is mapped. */
+uint8_t *vm_base;
+
+enum { HOST_PAGE = 4096 };
+static const size_t SPACE = ((size_t)1 << 32) + 65536; /* with room for an access across the end */
+
+static uint8_t *space_reserve(void)
+{
+    if (sizeof(size_t) < 8)
+        return NULL;
+#ifdef _WIN32
+    return VirtualAlloc(NULL, SPACE, MEM_RESERVE, PAGE_NOACCESS);
+#else
+    void *space = mmap(NULL, SPACE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    return space == MAP_FAILED ? NULL : space;
+#endif
+}
+
+/* These take whole host pages. */
+static bool pages_use(uint8_t *data, size_t size)
+{
+#ifdef _WIN32
+    return VirtualAlloc(data, size, MEM_COMMIT, PAGE_READWRITE) != NULL;
+#else
+    return !mprotect(data, size, PROT_READ | PROT_WRITE);
+#endif
+}
+
+static void pages_drop(uint8_t *data, size_t size)
+{
+#ifdef _WIN32
+    VirtualFree(data, size, MEM_DECOMMIT);
+#else
+    /* A new mapping is zero again and gives the memory back. */
+    if (mmap(data, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED)
+        mprotect(data, size, PROT_NONE);
+#endif
+}
+
+static uint64_t page_start(uint64_t address) { return address & ~(uint64_t)(HOST_PAGE - 1); }
+static uint64_t page_end(uint64_t address) { return page_start(address + HOST_PAGE - 1); }
 
 enum {
     GUEST_PAGE_COUNT = 65536,
@@ -69,6 +124,54 @@ static uint64_t read_be(const uint8_t *data, size_t size)
     return value;
 }
 
+struct guest_retired {
+    struct guest_retired *next;
+    uint8_t *data;
+    uint32_t base, size;
+};
+
+/* A new region reads as zero, also where it lies on pages that are in use or were until just now. */
+static void clear_reused(struct guest_image *image, uint32_t address, uint32_t size)
+{
+    const uint64_t end = (uint64_t)address + size;
+    for (const struct guest_retired *old = image->retired; old; old = old->next)
+        if (page_start(old->base) < page_end(end) && page_start(address) < page_end((uint64_t)old->base + old->size)) {
+            memset(image->space + address, 0, size);
+            return;
+        }
+    const uint64_t first = page_end(address), last = page_start(end);
+    if (first >= last) {
+        memset(image->space + address, 0, size);
+        return;
+    }
+    memset(image->space + address, 0, (size_t)(first - address));
+    memset(image->space + last, 0, (size_t)(end - last));
+}
+
+/* Gives back the pages of an unmapped region that no other region uses. */
+static void space_release(struct guest_image *image, uint32_t base, uint32_t size)
+{
+    const uint64_t end = page_end((uint64_t)base + size);
+    uint64_t from = page_start(base);
+    while (from < end) {
+        uint64_t to = end, next = 0;
+        for (size_t index = 0; index < image->count; ++index) {
+            const struct guest_region *region = &image->regions[index];
+            const uint64_t used = page_start(region->base), used_end = page_end((uint64_t)region->base + region->size);
+            if (used <= from && from < used_end)
+                next = used_end;
+            else if (used > from && used < to)
+                to = used;
+        }
+        if (next) {
+            from = next;
+            continue;
+        }
+        pages_drop(image->space + from, (size_t)(to - from));
+        from = to;
+    }
+}
+
 bool guest_map(struct guest_image *image, uint32_t address, uint32_t size, bool writable)
 {
     const uint64_t end = (uint64_t)address + size;
@@ -92,9 +195,20 @@ bool guest_map(struct guest_image *image, uint32_t address, uint32_t size, bool 
         image->write_pages = calloc((size_t)1 << 20, sizeof *image->write_pages);
     }
 
-    uint8_t *data = calloc(size, 1);
-    if (!data)
-        return false;
+    if (!image->count && !image->retired && !image->space)
+        vm_base = image->space = space_reserve();
+    uint8_t *data;
+    if (image->space) {
+        const uint64_t from = page_start(address), to = page_end(end);
+        if (!pages_use(image->space + from, (size_t)(to - from)))
+            return false;
+        data = image->space + address;
+        clear_reused(image, address, size);
+    } else {
+        data = calloc(size, 1);
+        if (!data)
+            return false;
+    }
     __atomic_add_fetch(&image->generation, 1, __ATOMIC_SEQ_CST);
     const size_t idx = image->count++;
     image->regions[idx] = (struct guest_region){address, size, data, writable};
@@ -104,17 +218,31 @@ bool guest_map(struct guest_image *image, uint32_t address, uint32_t size, bool 
     return true;
 }
 
-struct guest_retired {
-    struct guest_retired *next;
-    uint8_t *data;
-};
+void guest_protect(struct guest_image *image, uint32_t address)
+{
+    for (size_t index = 0; image->space && index < image->count; ++index) {
+        const struct guest_region *region = &image->regions[index];
+        const uint64_t from = page_end(region->base), to = page_start((uint64_t)region->base + region->size);
+        if (region->base != address || region->writable || from >= to)
+            continue;
+#ifdef _WIN32
+        DWORD before;
+        VirtualProtect(image->space + from, (size_t)(to - from), PAGE_READONLY, &before);
+#else
+        mprotect(image->space + from, (size_t)(to - from), PROT_READ);
+#endif
+    }
+}
 
 void guest_collect(struct guest_image *image)
 {
     while (image->retired) {
         struct guest_retired *retired = image->retired;
         image->retired = retired->next;
-        free(retired->data);
+        if (image->space)
+            space_release(image, retired->base, retired->size);
+        else
+            free(retired->data);
         free(retired);
     }
 }
@@ -124,7 +252,7 @@ bool guest_unmap(struct guest_image *image, uint32_t address)
     for (size_t index = 0; index < image->count; ++index) {
         if (image->regions[index].base != address)
             continue;
-        uint8_t *data = image->regions[index].data;
+        const struct guest_region old = image->regions[index];
         __atomic_add_fetch(&image->generation, 1, __ATOMIC_SEQ_CST);
         direct_pages(image, &image->regions[index], false);
         image->regions[index] = image->regions[--image->count];
@@ -132,7 +260,7 @@ bool guest_unmap(struct guest_image *image, uint32_t address)
         __atomic_add_fetch(&image->generation, 1, __ATOMIC_SEQ_CST);
         struct guest_retired *retired = malloc(sizeof *retired);
         if (retired) { /* without it, the memory is lost, which is better than a crash */
-            *retired = (struct guest_retired){image->retired, data};
+            *retired = (struct guest_retired){image->retired, old.data, old.base, old.size};
             image->retired = retired;
         }
         return true;
@@ -143,8 +271,16 @@ bool guest_unmap(struct guest_image *image, uint32_t address)
 void guest_release(struct guest_image *image)
 {
     guest_collect(image);
-    for (size_t index = 0; index < image->count; ++index)
-        free(image->regions[index].data);
+    if (image->space) {
+#ifdef _WIN32
+        VirtualFree(image->space, 0, MEM_RELEASE);
+#else
+        munmap(image->space, SPACE);
+#endif
+    } else {
+        for (size_t index = 0; index < image->count; ++index)
+            free(image->regions[index].data);
+    }
     free(image->page_table);
     free(image->read_pages);
     free(image->write_pages);

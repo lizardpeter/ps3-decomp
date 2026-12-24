@@ -957,8 +957,8 @@ int64_t VshNet::sysctl(const uint64_t *args)
     }
     if (!args[3] || !guest_span(memory_, args[3], 8, true))
         return args[3] ? fail(error_fault) : 0;
-    /* { CTL_NET, PF_ROUTE, 0, 0, NET_RT_OIFLIST, 0 }: a message for each interface, and one for its address. The
-     * routing table (NET_RT_DUMP) is empty. */
+    /* { CTL_NET, PF_ROUTE, 0, 0, NET_RT_OIFLIST, 0 }: a message for each interface, and one for its address.
+     * { CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_DUMP, 0 }: the routes that VSH added. */
     std::vector<uint8_t> list;
     const std::vector<uint8_t> name = copy_in(args[0], args[1] == 6 ? 24 : 0);
     if (name.size() == 24 && get32(&name[0]) == 4 && get32(&name[4]) == family_route && get32(&name[16]) == 4) {
@@ -1004,6 +1004,9 @@ int64_t VshNet::sysctl(const uint64_t *args)
             list.insert(list.end(), message.begin(), message.end());
         }
     }
+    if (name.size() == 24 && get32(&name[0]) == 4 && get32(&name[4]) == family_route && get32(&name[16]) == 1)
+        for (const auto &[destination, message] : routes_)
+            list.insert(list.end(), message.begin(), message.end());
     const uint64_t room = guest_read(memory_, args[3], 8);
     guest_write(memory_, args[3], 8, list.size());
     if (!args[2])
@@ -1013,11 +1016,25 @@ int64_t VshNet::sysctl(const uint64_t *args)
     return copy_out(args[2], list.data(), list.size()) ? 0 : fail(error_fault);
 }
 
-/* A message to the routing table. There is only one way out, so nothing depends on it. */
+/* A message to the routing table. There is only one way out, so only what VSH shows depends on it. A message has 120
+ * bytes about the route, and then addresses of 16 bytes: the destination, the gateway, the mask. */
 int64_t VshNet::route(const std::vector<uint8_t> &message)
 {
     if (log_ && message.size() > 16)
         std::printf("[NET] route message %u, %zu bytes\n", message[3], message.size());
+    enum { add = 1, remove = 2, get = 4, up = 1 };
+    if (message.size() >= 120 + 16 && message[15] & 1 && message[120 + 1] == family_inet) {
+        const uint32_t destination = get32(&message[120 + 4]);
+        if (message[3] == add) {
+            auto &kept = routes_[destination] = message;
+            kept[0] = static_cast<uint8_t>(message.size() >> 8);
+            kept[1] = static_cast<uint8_t>(message.size());
+            kept[3] = get;
+            kept[11] |= up;
+        } else if (message[3] == remove) {
+            routes_.erase(destination);
+        }
+    }
     return static_cast<int64_t>(message.size());
 }
 

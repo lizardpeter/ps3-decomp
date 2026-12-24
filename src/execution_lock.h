@@ -56,7 +56,11 @@ public:
         if (others)
             turns_.wait(turn);
         else
+#ifdef _WIN32
+            std::this_thread::yield(); /* the shortest sleep is 1 ms */
+#else
             std::this_thread::sleep_for(std::chrono::microseconds(20));
+#endif
         mutex_.lock();
     }
 

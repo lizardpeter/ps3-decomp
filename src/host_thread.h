@@ -32,4 +32,23 @@ inline void set_host_priority(int32_t lv2_priority)
 #endif
 }
 
+/* Windows wakes waiting threads only every 15.6 ms unless a program asks for more, and Windows 11 may ignore that
+ * and slow the program down while its window is covered. Elsewhere waits are precise already. */
+inline void want_precise_timers()
+{
+#ifdef _WIN32
+    if (const HMODULE winmm = LoadLibraryA("winmm.dll"))
+        if (const auto begin = reinterpret_cast<UINT(WINAPI *)(UINT)>(
+                reinterpret_cast<void *>(GetProcAddress(winmm, "timeBeginPeriod"))))
+            begin(1);
+    struct {
+        ULONG version, control, state;
+    } throttling{1, 1 | 4, 0}; /* the execution speed and the timer resolution: never reduced */
+    using Set = BOOL(WINAPI *)(HANDLE, int, void *, DWORD);
+    if (const auto set = reinterpret_cast<Set>(reinterpret_cast<void *>(
+            GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetProcessInformation"))))
+        set(GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &throttling, sizeof throttling);
+#endif
+}
+
 #endif

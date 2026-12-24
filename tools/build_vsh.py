@@ -68,9 +68,13 @@ def main():
     windows = os.name == "nt" or args.target == "x86_64-windows-gnu"
     cxx_common = [
         *cxx, *target, *([] if windows else ["-pthread"]),
-        "-std=gnu++20", "-DPPU_NO_INLINE_LOADS", "-DPPU_NO_INLINE_STORES",
+        "-std=gnu++20",
         "-I", str(ROOT / "src"), "-I", str(output), "-I", str(sdk / "runtime" / "ppu"),
     ]
+    cpu = []
+    if args.cpu:
+        cpu = ["-mcpu=" + args.cpu.replace("-", "_")] if args.zig else ["-march=" + args.cpu]
+
     from concurrent.futures import ThreadPoolExecutor
     shards_dir = output / "shards"
     shard_objdir = objdir / "shards"
@@ -93,7 +97,7 @@ def main():
         print(f"Compiling {len(compile_jobs)}/{len(shard_names)} lifted shards...")
         def compile_one(job):
             src, obj = job
-            subprocess.run([*cxx_common, f"-{args.opt}", "-Wno-parentheses-equality",
+            subprocess.run([*cxx_common, f"-{args.opt}", *cpu, "-ffp-contract=off", "-Wno-parentheses-equality",
                             "-c", str(src), "-o", str(obj)], check=True)
         with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
             list(pool.map(compile_one, compile_jobs))
@@ -128,10 +132,6 @@ def main():
         vulkan_flags = ["-DPS3_VSH_VULKAN"]
     if not vulkan_flags:
         print("No Vulkan headers found: this build draws on the CPU only. See --vulkan-headers.")
-
-    cpu = []
-    if args.cpu:
-        cpu = ["-mcpu=" + args.cpu.replace("-", "_")] if args.zig else ["-march=" + args.cpu]
 
     # SPU programs. Any that are missing here run in the interpreter.
     qgl = args.dev_flash / "vsh" / "resource" / "qgl"

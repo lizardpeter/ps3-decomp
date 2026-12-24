@@ -389,6 +389,11 @@ def profiles(state: Path, first: dict, tickets: list[bytes]):
     assert wallet[:4] == b"USD\0" and tlv(wallet[0x1e:], 0x7d) == b".\0" and tlv(wallet[0x1e:], 0x7e) == b",\0"
     country = tlv(native("getCountries", version="25")[4:], 0x5b)
     assert country[:3] == b"us\0" and tlv(country[11:], 0x5c) == b"en\0"
+    assert tlv(native("getOptIn")[4:], 0x68) == bytes(8) and native("setOptIn", scexOptinFlag="true", affiliatesOptinFlag="false") == bytes(4)
+    assert struct.unpack(">II", tlv(native("getOptIn")[4:], 0x68)) == (1, 0) and tlv(native("getWalOpt")[4:], 0x69) == bytes(8)
+    activations = tlv(native("getCnslAct")[4:], 1)
+    assert struct.unpack_from(">HH", activations) == (0x74, 2) and struct.unpack_from(">II", activations, 8) == (1, 0)
+    assert tlv(native("getTranHist")[4:], 1) == b"\0\x6b\0\0" and tlv(native("getSrvs")[4:], 2) == b"\0\x71" + bytes(6)
     assert native("delSess") == bytes(4)
 
     # What the console reports by itself
