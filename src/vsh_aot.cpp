@@ -14,6 +14,7 @@
 #include "vsh_display.h"
 #include "guest_fault.h"
 #include "ppu_recomp_base.h"
+#include "processor_use.h"
 
 #include <algorithm>
 #include <array>
@@ -782,6 +783,7 @@ static uint32_t timer_call(uint64_t number, const uint64_t *args)
 static void run_timers(Dispatch *state)
 {
     active = state;
+    processor_use::name("timers");
     std::unique_lock lock(state->execution.mutex());
     while (!state->shutting_down) {
         uint64_t next = UINT64_MAX;
@@ -908,6 +910,8 @@ static void worker_entry(Dispatch *state, PpuRunner *worker, uint32_t address)
     guest_fault_handler = stop_at_guest_fault;
     worker->entered = true;
     set_host_priority(worker->priority);
+    if (const auto *thread = lv2_boot_get_ppu_thread(state->lv2, worker->id))
+        processor_use::name("PPU " + std::string(thread->name, strnlen(thread->name, sizeof thread->name)));
     state->changed.notify_all();
     if (setjmp(worker->halt) == 0 && !state->shutting_down)
         run_lifted(&worker->cpu, address);
@@ -1575,8 +1579,10 @@ extern "C" void ps3_indirect_call(ppu_context *ctx)
 
 static void dispatch(Dispatch *state, uint32_t address)
 {
+    processor_use::name("PPU main");
     std::thread rsx_ticker([state]() {
         active = state;
+        processor_use::name("renderer");
         auto rsx = std::make_unique<VshRsx>();
         /* PS3_VSH_RENDERER picks "vulkan" or "software". Without it, Vulkan is used where it works. */
         const char *renderer = std::getenv("PS3_VSH_RENDERER");

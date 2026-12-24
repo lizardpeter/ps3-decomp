@@ -1,5 +1,6 @@
 #include "vsh_rsx.h"
 #include "rsx_registers.h"
+#include "processor_use.h"
 
 #include <algorithm>
 #include <bit>
@@ -1344,6 +1345,7 @@ void VshRsx::on_flip(guest_image *mem, const lv2_boot *lv2, uint32_t buffer)
         const std::chrono::duration<double> passed = std::chrono::steady_clock::now() - since;
         if (passed.count() >= 2) {
             std::printf("[RSX] %.1f frames per second (frame %u)\n", counted / passed.count(), frame_index);
+            std::printf("[USE] %s\n", processor_use::report(passed.count()).c_str());
             std::fflush(stdout);
             since = std::chrono::steady_clock::now();
             counted = 0;

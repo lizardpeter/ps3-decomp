@@ -2,6 +2,7 @@
 #include "host_thread.h"
 #include "lv2_boot.h"
 #include "spu_core.h"
+#include "processor_use.h"
 
 #include <algorithm>
 #include <chrono>
@@ -655,6 +656,7 @@ void VshSpu::Thread::start()
         host = std::thread([this] {
             spu.host_.enter_thread();
             set_host_priority(static_cast<int32_t>(group.priority));
+            processor_use::name("SPU " + name);
             for (uint32_t seen = 0;; ++seen) {
                 starts.wait(seen);
                 if (quit)

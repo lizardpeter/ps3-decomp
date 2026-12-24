@@ -1,4 +1,5 @@
 #include "vsh_net.h"
+#include "processor_use.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -1041,6 +1042,7 @@ int64_t VshNet::route(const std::vector<uint8_t> &message)
 /* Moves data between the sockets and the host. */
 void VshNet::run()
 {
+    processor_use::name("network");
     std::vector<pollfd> list;
     std::vector<std::shared_ptr<Socket>> watched;
     std::vector<uint8_t> buffer(65536);

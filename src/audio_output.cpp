@@ -1,4 +1,5 @@
 #include "audio_output.h"
+#include "processor_use.h"
 
 #include <algorithm>
 #include <atomic>
@@ -118,7 +119,10 @@ public:
     WasapiOutput(AudioSource &source, bool exclusive) : source_(source), exclusive_(exclusive)
     {
         ready_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        thread_ = std::thread([this] { run(); });
+        thread_ = std::thread([this] {
+            processor_use::name("sound output");
+            run();
+        });
     }
     ~WasapiOutput() override
     {

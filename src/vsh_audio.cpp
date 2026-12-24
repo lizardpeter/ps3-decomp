@@ -1,5 +1,6 @@
 #include "vsh_audio.h"
 #include "host_thread.h"
+#include "processor_use.h"
 
 #include <algorithm>
 #include <chrono>
@@ -297,6 +298,7 @@ double VshAudio::delay() const { return static_cast<double>(queued()) * 1000 / u
 void VshAudio::run()
 {
     using Clock = std::chrono::steady_clock;
+    processor_use::name("sound");
     set_host_priority(0);
     PreciseTimer timer;
     Clock::time_point next = Clock::now();
@@ -386,6 +388,7 @@ bool VshAudio::play_block()
 void VshAudio::interrupt()
 {
     using Clock = std::chrono::steady_clock;
+    processor_use::name("sound interrupt");
     set_host_priority(0);
     while (!quit_) {
         const uint32_t taken = taken_;
