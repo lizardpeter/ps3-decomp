@@ -1769,6 +1769,7 @@ static void dispatch(Dispatch *state, uint32_t address)
             if (dma && guest_span_shared(state->memory, dma + 0x40, 12, true)) {
                 /* The RSX runs beside the PPU and shares its memory, so it draws without the execution lock. */
                 lock.unlock();
+                rsx->settle(false);
                 const uint32_t put = load(dma + 0x40);
                 const uint32_t first = load(dma + 0x44);
                 uint32_t get = first;
@@ -1836,6 +1837,8 @@ static void dispatch(Dispatch *state, uint32_t address)
                             const uint32_t aea = io_to_ea(get);
                             const uint32_t arg = aea ? load(aea) : 0;
                             get += 4;
+                            if (method == 0x0050u || method == 0x006cu || method == 0x1d74u || method == 0x1d70u)
+                                rsx->settle(true); /* the PPU waits for these to read what the RSX wrote */
                             if (method == 0x0050u) { // NV406E_SET_REFERENCE
                                 store(dma + 0x48, arg);
                             } else if (method == 0x0064u || method == 0x1d6cu) { // SEMAPHORE_OFFSET
@@ -1872,6 +1875,7 @@ static void dispatch(Dispatch *state, uint32_t address)
                                 /* 0xe920 flips head 0 and 0xe924 head 1, which VSH uses. */
                                 flipped_heads |= method == 0xe924u ? 2 : 1;
                                 ++flip_count;
+                                rsx->settle(true);
                                 /* A flip takes effect at once here. This label tells the next frame that it did. */
                                 store(reports + 0x10, 0);
                                 rsx->on_flip(state->memory, state->lv2, method == 0xe920u || method == 0xe924u ? arg : 0u);
@@ -2054,7 +2058,7 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
     });
     for (size_t i = 0; i < image->count; ++i)
         guest_protect(image, image->regions[i].base);
-    watch_guest_faults(image->space);
+    watch_guest_faults(image);
     guest_fault_handler = stop_at_guest_fault;
     active = &state;
     current = &state.main;

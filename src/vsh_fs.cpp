@@ -497,7 +497,17 @@ uint32_t VshFs::read_file(guest_image *memory, uint32_t fd, uint64_t buffer, uin
         return bad_address;
     if (std::exchange(item->wrote, false))
         host_seek(item->handle, 0, SEEK_CUR);
-    const size_t read = std::fread(dest, 1, static_cast<size_t>(size), item->handle);
+    /* Not straight into guest memory: the host's kernel can't write pages that guest_watch protects. */
+    thread_local std::vector<uint8_t> block(256 * 1024);
+    size_t read = 0;
+    while (read < size) {
+        const size_t want = std::min(block.size(), static_cast<size_t>(size) - read);
+        const size_t got = std::fread(block.data(), 1, want, item->handle);
+        std::memcpy(dest + read, block.data(), got);
+        read += got;
+        if (got < want)
+            break;
+    }
     if (read < size && std::ferror(item->handle)) {
         std::clearerr(item->handle);
         return io_error;

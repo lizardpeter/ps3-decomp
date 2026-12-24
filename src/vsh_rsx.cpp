@@ -1149,63 +1149,78 @@ void VshRsx::scaled_image()
     const int64_t origin_x = static_cast<int64_t>(reg(scaled_in) & 0xffff) << 16, origin_y = static_cast<int64_t>(reg(scaled_in) >> 16) << 16;
     const bool smooth = reg(scaled_in_format) >> 24 & 1 && in_bytes == 4 && out_bytes == 4
         && (step_x != 1 << 20 || step_y != 1 << 20);
-    const auto texel = [&](int64_t x, int64_t y) {
-        x = std::clamp<int64_t>(x, 0, in_width - 1);
-        y = std::clamp<int64_t>(y, 0, in_height - 1);
-        return guest_span_shared(mem_, from + static_cast<uint64_t>(y) * in_pitch + static_cast<uint64_t>(x) * in_bytes, in_bytes, false);
-    };
     const uint64_t written = swizzle ? (uint64_t{1} << std::min(log_w + log_h, 24u)) * out_bytes
                                      : static_cast<uint64_t>(std::max(y1, 0)) * out_pitch;
-    /* VSH copies small results this way and reads them with the CPU, so they have to reach guest memory. */
-    before_access(from, static_cast<uint64_t>(in_height) * in_pitch);
-    before_access(to, written);
-    for (int y = std::max(y0, 0); y < y1; ++y)
-        for (int x = std::max(x0, 0); x < x1; ++x) {
-            int64_t u = origin_x + (x - left) * step_x, v = origin_y + (y - top) * step_y;
-            uint32_t value;
-            if (smooth) {
-                u += step_x / 2 - (1 << 19);
-                v += step_y / 2 - (1 << 19);
-                const uint32_t au = static_cast<uint32_t>(u >> 12 & 255), av = static_cast<uint32_t>(v >> 12 & 255);
-                const uint8_t *t[4] = {texel(u >> 20, v >> 20), texel((u >> 20) + 1, v >> 20),
-                                       texel(u >> 20, (v >> 20) + 1), texel((u >> 20) + 1, (v >> 20) + 1)};
-                if (!t[0] || !t[1] || !t[2] || !t[3])
-                    return;
-                value = 0;
-                for (int c = 0; c < 4; ++c)
-                    value = value << 8 | ((t[0][c] * (256 - au) + t[1][c] * au) * (256 - av)
-                                          + (t[2][c] * (256 - au) + t[3][c] * au) * av) >> 16;
-            } else {
-                const uint8_t *t = texel(u >> 20, v >> 20);
-                if (!t)
-                    return;
-                value = in_bytes == 4 ? be32(t) : in_bytes == 2 ? be16(t) : *t;
-            }
-            if (in_bytes == 4 && format == 4)
-                value |= 0xff000000;
-            if (in_bytes == 2 && out_bytes == 4)
-                value = 0xff000000 | (value >> 11) * 255 / 31 << 16 | (value >> 5 & 63) * 255 / 63 << 8 | (value & 31) * 255 / 31;
-            else if (in_bytes == 4 && out_bytes == 2)
-                value = (value >> 8 & 0xf800) | (value >> 5 & 0x07e0) | (value >> 3 & 0x001f);
-            uint64_t position = static_cast<uint64_t>(y) * out_pitch + static_cast<uint64_t>(x) * out_bytes;
-            if (swizzle) {
-                uint32_t index = 0, shift = 0;
-                const uint32_t shared = std::min(log_w, log_h);
-                for (uint32_t i = 0; i < shared; ++i) {
-                    index |= (static_cast<uint32_t>(x) >> i & 1) << shift++;
-                    index |= (static_cast<uint32_t>(y) >> i & 1) << shift++;
+    /* in: the source, where guest memory doesn't have it. The registers may have changed by then. */
+    const auto run = [=, this](const uint8_t *in) {
+        const auto texel = [&](int64_t x, int64_t y) {
+            x = std::clamp<int64_t>(x, 0, in_width - 1);
+            y = std::clamp<int64_t>(y, 0, in_height - 1);
+            const uint64_t at = static_cast<uint64_t>(y) * in_pitch + static_cast<uint64_t>(x) * in_bytes;
+            return in ? in + at : guest_span_shared(mem_, from + at, in_bytes, false);
+        };
+        for (int y = std::max(y0, 0); y < y1; ++y)
+            for (int x = std::max(x0, 0); x < x1; ++x) {
+                int64_t u = origin_x + (x - left) * step_x, v = origin_y + (y - top) * step_y;
+                uint32_t value;
+                if (smooth) {
+                    u += step_x / 2 - (1 << 19);
+                    v += step_y / 2 - (1 << 19);
+                    const uint32_t au = static_cast<uint32_t>(u >> 12 & 255), av = static_cast<uint32_t>(v >> 12 & 255);
+                    const uint8_t *t[4] = {texel(u >> 20, v >> 20), texel((u >> 20) + 1, v >> 20),
+                                           texel(u >> 20, (v >> 20) + 1), texel((u >> 20) + 1, (v >> 20) + 1)};
+                    if (!t[0] || !t[1] || !t[2] || !t[3])
+                        return;
+                    value = 0;
+                    for (int c = 0; c < 4; ++c)
+                        value = value << 8 | ((t[0][c] * (256 - au) + t[1][c] * au) * (256 - av)
+                                              + (t[2][c] * (256 - au) + t[3][c] * au) * av) >> 16;
+                } else {
+                    const uint8_t *t = texel(u >> 20, v >> 20);
+                    if (!t)
+                        return;
+                    value = in_bytes == 4 ? be32(t) : in_bytes == 2 ? be16(t) : *t;
                 }
-                index |= static_cast<uint32_t>(log_w > shared ? x >> shared : y >> shared) << shift;
-                position = static_cast<uint64_t>(index) * out_bytes;
+                if (in_bytes == 4 && format == 4)
+                    value |= 0xff000000;
+                if (in_bytes == 2 && out_bytes == 4)
+                    value = 0xff000000 | (value >> 11) * 255 / 31 << 16 | (value >> 5 & 63) * 255 / 63 << 8 | (value & 31) * 255 / 31;
+                else if (in_bytes == 4 && out_bytes == 2)
+                    value = (value >> 8 & 0xf800) | (value >> 5 & 0x07e0) | (value >> 3 & 0x001f);
+                uint64_t position = static_cast<uint64_t>(y) * out_pitch + static_cast<uint64_t>(x) * out_bytes;
+                if (swizzle) {
+                    uint32_t index = 0, shift = 0;
+                    const uint32_t shared = std::min(log_w, log_h);
+                    for (uint32_t i = 0; i < shared; ++i) {
+                        index |= (static_cast<uint32_t>(x) >> i & 1) << shift++;
+                        index |= (static_cast<uint32_t>(y) >> i & 1) << shift++;
+                    }
+                    index |= static_cast<uint32_t>(log_w > shared ? x >> shared : y >> shared) << shift;
+                    position = static_cast<uint64_t>(index) * out_bytes;
+                }
+                uint8_t *p = guest_span_shared(mem_, to + position, out_bytes, true);
+                if (!p)
+                    return;
+                if (out_bytes == 4) put32(p, value);
+                else if (out_bytes == 2) put16(p, value);
+                else *p = static_cast<uint8_t>(value);
             }
-            uint8_t *p = guest_span_shared(mem_, to + position, out_bytes, true);
-            if (!p)
-                return;
-            if (out_bytes == 4) put32(p, value);
-            else if (out_bytes == 2) put16(p, value);
-            else *p = static_cast<uint8_t>(value);
-        }
-    after_write(to, written);
+        after_write(to, written);
+    };
+    /* VSH copies small results this way and reads them with the CPU, so they have to reach guest memory. It waits for
+     * a label before it does, as the RSX works at its own pace. */
+    const uint64_t size = static_cast<uint64_t>(in_height - 1) * in_pitch + static_cast<uint64_t>(in_width) * in_bytes;
+    before_access(to, written);
+    if (vulkan_ && vulkan_->read_later(mem_, from, size, to, written, run))
+        return;
+    before_access(from, size);
+    run(nullptr);
+}
+
+void VshRsx::settle(bool wait)
+{
+    if (vulkan_)
+        vulkan_->settle(wait);
 }
 
 void VshRsx::method(guest_image *mem, const lv2_boot *lv2, uint32_t m, uint32_t arg)
@@ -1319,6 +1334,7 @@ void VshRsx::on_flip(guest_image *mem, const lv2_boot *lv2, uint32_t buffer)
         std::printf("[RSX] Capturing frame %s to %s\n", wanted, path);
     }
     ++frame_index;
+    settle(true);
     /* PS3_VSH_FPS=1 logs the frame rate every two seconds. */
     static const bool log_rate = std::getenv("PS3_VSH_FPS") != nullptr;
     if (log_rate) {
@@ -1336,6 +1352,8 @@ void VshRsx::on_flip(guest_image *mem, const lv2_boot *lv2, uint32_t buffer)
     const uint32_t draws = draws_;
     draws_ = 0;
     textures_.begin_frame();
+    if (mem_)
+        guest_watch_tick(mem_);
     /* VSH names the buffer by its offset in local memory, libgcm by its index. */
     const uint32_t *const offsets = lv2->rsx_display_offset;
     const uint32_t *const named = buffer ? std::find(offsets, offsets + 8, buffer) : offsets + 8;

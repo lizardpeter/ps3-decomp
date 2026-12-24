@@ -117,6 +117,24 @@ void State::fetch_attributes(int index, uint32_t first, size_t count, const uint
         const size_t bytes = type == 6 ? 4 : size * component_size(type);
         const uint8_t *p = base ? guest_span_shared(mem_, static_cast<uint64_t>(base) + static_cast<uint64_t>(first) * stride,
                                              (count - 1) * stride + bytes, false) : nullptr;
+        if (p && type == 2) {
+            /* Most of what is drawn: big-endian floats. */
+            const auto decode = [&]<size_t N>(std::integral_constant<size_t, N>) {
+                for (size_t i = 0; i < count; ++i, p += stride) {
+                    uint32_t raw[4] = {0, 0, 0, 0x3f800000};
+                    std::memcpy(raw, p, N * 4);
+                    for (size_t c = 0; c < N; ++c)
+                        raw[c] = __builtin_bswap32(raw[c]);
+                    std::memcpy(out[i], raw, 16);
+                }
+            };
+            switch (size) {
+            case 1: decode(std::integral_constant<size_t, 1>()); return;
+            case 2: decode(std::integral_constant<size_t, 2>()); return;
+            case 3: decode(std::integral_constant<size_t, 3>()); return;
+            default: decode(std::integral_constant<size_t, 4>()); return;
+            }
+        }
         if (p) {
             for (size_t i = 0; i < count; ++i, p += stride) {
                 out[i][0] = out[i][1] = out[i][2] = 0;

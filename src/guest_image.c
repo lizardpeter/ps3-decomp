@@ -124,6 +124,149 @@ static uint64_t read_be(const uint8_t *data, size_t size)
     return value;
 }
 
+/* ---- Watching for writes ---- */
+
+enum { WATCH_IMAGES = 4, WATCH_PAGES = 1 << 20, WATCH_HOT = 6 };
+
+/* Pages of 4 KB. A watched page is read-only for the host, so the first write to it faults. */
+struct guest_watch {
+    uint32_t version[WATCH_PAGES]; /* goes up when a page may have been written */
+    uint8_t watched[WATCH_PAGES];
+    uint8_t faults[WATCH_PAGES]; /* recently; a page with many is not worth watching */
+    uint32_t used[WATCH_PAGES / 1024]; /* blocks of 1024 pages that have had faults */
+    uint64_t tick;
+};
+
+static struct guest_image *watched_images[WATCH_IMAGES];
+
+static void pages_writable(uint8_t *data, size_t size, bool writable)
+{
+#ifdef _WIN32
+    DWORD before;
+    VirtualProtect(data, size, writable ? PAGE_READWRITE : PAGE_READONLY, &before);
+#else
+    mprotect(data, size, writable ? PROT_READ | PROT_WRITE : PROT_READ);
+#endif
+}
+
+bool guest_watch_begin(struct guest_image *image)
+{
+    if (!image->space || !image->write_pages)
+        return false;
+    if (image->watch)
+        return true;
+    for (size_t i = 0; i < WATCH_IMAGES; ++i) {
+        if (watched_images[i])
+            continue;
+        image->watch = calloc(1, sizeof *image->watch);
+        if (!image->watch)
+            return false;
+        __atomic_store_n(&watched_images[i], image, __ATOMIC_RELEASE);
+        return true;
+    }
+    return false;
+}
+
+static void watch_end(struct guest_image *image)
+{
+    for (size_t i = 0; i < WATCH_IMAGES; ++i)
+        if (watched_images[i] == image)
+            __atomic_store_n(&watched_images[i], NULL, __ATOMIC_RELEASE);
+    free(image->watch);
+    image->watch = NULL;
+}
+
+/* After a range got new memory. */
+static void watch_forget(struct guest_image *image, uint64_t from, uint64_t to)
+{
+    for (uint64_t page = from >> 12; image->watch && page < (to + 4095) >> 12; ++page) {
+        __atomic_store_n(&image->watch->watched[page], 0, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&image->watch->version[page], 1, __ATOMIC_RELAXED);
+    }
+}
+
+uint64_t guest_watch(struct guest_image *image, uint32_t address, uint64_t size)
+{
+    struct guest_watch *const watch = image->watch;
+    if (!watch || !size)
+        return ++image->watch_misses << 1 | 1;
+    const uint64_t last = ((uint64_t)address + size - 1) >> 12;
+    uint64_t sum = 0, run = 0;
+    bool certain = last < WATCH_PAGES;
+    for (uint64_t page = address >> 12; certain && page <= last; ++page) {
+        bool protect = false;
+        if (!__atomic_load_n(&watch->watched[page], __ATOMIC_ACQUIRE) && image->read_pages[page]) {
+            /* A page that no one can write needs nothing. */
+            const bool writable = image->write_pages[page];
+            if (writable && __atomic_load_n(&watch->faults[page], __ATOMIC_RELAXED) >= WATCH_HOT)
+                certain = false;
+            else if (writable)
+                protect = true;
+        } else if (!image->read_pages[page]) {
+            certain = false;
+        }
+        if (protect) {
+            __atomic_add_fetch(&watch->version[page], 1, __ATOMIC_RELAXED);
+            __atomic_store_n(&watch->watched[page], 1, __ATOMIC_RELEASE);
+            ++run;
+        }
+        if (run && (!protect || page == last)) {
+            const uint64_t end = protect ? page + 1 : page;
+            pages_writable(image->space + ((end - run) << 12), (size_t)run << 12, false);
+            run = 0;
+        }
+        sum += __atomic_load_n(&watch->version[page], __ATOMIC_ACQUIRE);
+    }
+    /* Even numbers are for certain, odd ones never come again. */
+    return certain ? sum << 1 : ++image->watch_misses << 1 | 1;
+}
+
+bool guest_write_fault(const void *host_address)
+{
+    for (size_t i = 0; i < WATCH_IMAGES; ++i) {
+        struct guest_image *const image = __atomic_load_n(&watched_images[i], __ATOMIC_ACQUIRE);
+        if (!image)
+            continue;
+        const uint64_t offset = (uint64_t)((const uint8_t *)host_address - image->space);
+        if ((const uint8_t *)host_address < image->space || offset >> 32)
+            continue;
+        const uint64_t page = offset >> 12;
+        if (!image->write_pages[page])
+            return false;
+        /* The host may take back the protection of another thread's guest_watch that is about to come. Then the write
+         * faults again. */
+        __atomic_store_n(&image->watch->watched[page], 0, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&image->watch->version[page], 1, __ATOMIC_RELEASE);
+        if (image->watch->faults[page] < 255)
+            __atomic_add_fetch(&image->watch->faults[page], 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&image->watch->used[page / 1024], 1, __ATOMIC_RELAXED);
+        pages_writable(image->space + (page << 12), 4096, true);
+        return true;
+    }
+    return false;
+}
+
+void guest_watch_tick(struct guest_image *image)
+{
+    struct guest_watch *const watch = image->watch;
+    if (!watch || ++watch->tick % 64)
+        return;
+    for (size_t block = 0; block < WATCH_PAGES / 1024; ++block) {
+        if (!__atomic_exchange_n(&watch->used[block], 0, __ATOMIC_RELAXED))
+            continue;
+        bool left = false;
+        for (size_t page = block * 1024; page < (block + 1) * 1024; ++page) {
+            /* A hot page is tried again after some seconds, others are forgiven at once. */
+            const uint8_t faults = __atomic_load_n(&watch->faults[page], __ATOMIC_RELAXED);
+            const uint8_t next = faults >= WATCH_HOT ? (uint8_t)(faults > 32 ? 32 : faults - 1) : 0;
+            left |= next != 0;
+            __atomic_store_n(&watch->faults[page], next, __ATOMIC_RELAXED);
+        }
+        if (left)
+            __atomic_store_n(&watch->used[block], 1, __ATOMIC_RELAXED);
+    }
+}
+
 struct guest_retired {
     struct guest_retired *next;
     uint8_t *data;
@@ -203,6 +346,7 @@ bool guest_map(struct guest_image *image, uint32_t address, uint32_t size, bool 
         if (!pages_use(image->space + from, (size_t)(to - from)))
             return false;
         data = image->space + address;
+        watch_forget(image, from, to);
         clear_reused(image, address, size);
     } else {
         data = calloc(size, 1);
@@ -271,6 +415,7 @@ bool guest_unmap(struct guest_image *image, uint32_t address)
 void guest_release(struct guest_image *image)
 {
     guest_collect(image);
+    watch_end(image);
     if (image->space) {
 #ifdef _WIN32
         VirtualFree(image->space, 0, MEM_RELEASE);

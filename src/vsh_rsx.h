@@ -43,6 +43,9 @@ public:
     void method(guest_image *mem, const lv2_boot *lv2, uint32_t m, uint32_t arg);
     /* Copy the flipped display buffer to fb, and dump it when asked to. buffer is its index or offset. */
     void on_flip(guest_image *mem, const lv2_boot *lv2, uint32_t buffer);
+    /* What the RSX has written has to be in memory before it signals that it is done. wait = false: only what the
+     * GPU has finished by now. */
+    void settle(bool wait);
 
     /* Host copy of the displayed frame, XRGB8888. */
     std::vector<uint32_t> fb;

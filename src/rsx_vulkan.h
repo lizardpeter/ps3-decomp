@@ -34,6 +34,14 @@ public:
 
     /* Call before anything else touches a range that may hold a render target, and after writing to it. */
     virtual void before_access(guest_image *memory, uint32_t address, uint64_t size) = 0;
+    /* Reads part of a render target without waiting for the GPU. then gets the range as it would be in guest memory,
+     * in settle or when something needs [written, written + written_size), which it changes. False when the range is
+     * not in one render target: use before_access. */
+    typedef std::function<void(const uint8_t *data)> Then;
+    virtual bool read_later(guest_image *memory, uint32_t address, uint64_t size, uint32_t written, uint64_t written_size,
+                            Then then) = 0;
+    /* Finishes what read_later began: all of it, or what the GPU has done already. */
+    virtual void settle(bool wait) = 0;
     virtual void after_write(guest_image *memory, uint32_t address, uint64_t size) = 0;
 
     /* Show a display buffer. pixels, when set, receives it as XRGB8888. */

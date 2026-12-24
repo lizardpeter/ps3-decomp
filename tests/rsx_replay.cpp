@@ -8,6 +8,7 @@
  *   c++ -std=gnu++20 -O3 -march=native -Wno-psabi -pthread -DPS3_VSH_VULKAN -Isrc tests/rsx_replay.cpp \
  *       src/vsh_rsx.cpp src/rsx_*.cpp -x c src/guest_image.c -ldl -o work/rsx-replay
  */
+#include "guest_fault.h"
 #include "rsx_registers.h"
 #include "vsh_rsx.h"
 
@@ -84,8 +85,10 @@ void walk(const Frame &frame, std::initializer_list<Machine *> machines, Method 
         const uint32_t *r = &frame.records[at];
         switch (r[0]) {
         case rsx::Capture::region:
-            for (Machine *machine : machines)
+            for (Machine *machine : machines) {
                 guest_map(&machine->memory, r[1], r[2], true);
+                watch_guest_faults(&machine->memory);
+            }
             at += 3;
             break;
         case rsx::Capture::memory:

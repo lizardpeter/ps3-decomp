@@ -455,8 +455,23 @@ def emit(program):
     emitter = Emitter(program, out)
     traces = list(program.traces())
     emitter.ends = {leader: trace[-1][1] for leader, trace in traces}
+    start = len(out)
     for leader, trace in traces:
         emitter.trace(leader, trace)
+    # The registers are variables of run(), so the compiler sees which ones are still needed. They go back to the
+    # SpuCore on the way out only: nothing that is called looks at them.
+    body = "\n".join(out[start:])
+    used = sorted({int(n) for n in re.findall(r"\bs\.r\[(\d+)\]\.w", body)})
+    changed = sorted({int(n) for n in re.findall(r"\bs\.r\[(\d+)\]\.w = ", body)})
+    body = re.sub(r"\bs\.r\[(\d+)\]\.w", r"g\1", body)
+    body = re.sub(r"\breturn (again|interpret);", r"goto leave_\1;", body)
+    out[start:] = [body]
+    for how in ("again", "interpret"):
+        out += [f"leave_{how}:", *(f"    s.r[{n}].w = g{n};" for n in changed), f"    return {how};"]
+    at = out.index("indirect:")
+    out[at:at] = [f"    U32 g{n} = s.r[{n}].w;" for n in used]
+    for i in range(at, start + len(used)):
+        out[i] = re.sub(r"\breturn again;", "goto leave_again;", out[i])
     out += ["}", "", "}", "",
             f"extern const SpuNative spu_{ident} = {{\"{ident}\", 0x{program.link:x}, 0x{last - program.link:x}, "
             f"{'true' if program.movable else 'false'},", "    code, ranges, std::size(ranges), leaders, std::size(leaders), run};", ""]

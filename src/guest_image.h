@@ -21,6 +21,8 @@ struct guest_image {
     /* Host addresses of the 4 KB pages that lie wholly in one region, or null. */
     uint8_t **read_pages, **write_pages;
     uint8_t *space; /* where guest address 0 is on the host, or null when each region has memory of its own */
+    struct guest_watch *watch; /* see guest_watch_begin */
+    uint64_t watch_misses;
     uint32_t generation; /* odd while the regions change */
     struct guest_retired *retired; /* unmapped memory that the RSX may still be reading */
     uint32_t tls_address, tls_file_size, tls_memory_size, malloc_page_size;
@@ -40,6 +42,17 @@ static inline uint8_t *guest_page_span(uint8_t *const *pages, uint64_t address, 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Finding out whether memory changed without reading it. guest_watch_begin needs a handler for write faults in place
+ * that calls guest_write_fault (guest_fault.h has one). */
+bool guest_watch_begin(struct guest_image *image);
+/* A number for the contents of a range: two calls return the same one if nothing was written between them. When it
+ * differs, look at the memory after the call. It also differs, without need, for ranges that can't be watched. */
+uint64_t guest_watch(struct guest_image *image, uint32_t address, uint64_t size);
+/* Whether a write that faulted can be repeated now. For any thread, also in a signal handler. */
+bool guest_write_fault(const void *host_address);
+/* Once per frame: pages that are written all the time are left alone for a while. */
+void guest_watch_tick(struct guest_image *image);
 
 bool guest_match_code(struct guest_image *image, uint32_t address, uint32_t size, uint64_t expected);
 bool guest_load_vsh(struct guest_image *image, const char *path);

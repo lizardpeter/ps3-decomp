@@ -2,7 +2,10 @@
 #define PS3_GUEST_FAULT_H
 
 /* Translated code reads and writes guest memory directly, so the host finds the accesses that a PS3 would refuse.
- * This passes them on: the thread continues in a function instead of the access. */
+ * This passes them on: the thread continues in a function instead of the access. The first write to a page that
+ * guest_watch protects also arrives here, and is repeated. */
+
+#include "guest_image.h"
 
 #include <atomic>
 #include <cstddef>
@@ -46,6 +49,9 @@ inline LONG CALLBACK on_access_violation(EXCEPTION_POINTERS *info)
 {
     const EXCEPTION_RECORD &what = *info->ExceptionRecord;
     CONTEXT &cpu = *info->ContextRecord;
+    if (what.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && what.ExceptionInformation[0] == 1
+        && guest_write_fault(reinterpret_cast<const void *>(what.ExceptionInformation[1])))
+        return EXCEPTION_CONTINUE_EXECUTION;
     if (what.ExceptionCode != EXCEPTION_ACCESS_VIOLATION
         || !take_guest_fault(what.ExceptionInformation[1], cpu.Rip, what.ExceptionInformation[0] == 1))
         return EXCEPTION_CONTINUE_SEARCH;
@@ -57,6 +63,8 @@ inline LONG CALLBACK on_access_violation(EXCEPTION_POINTERS *info)
 inline void on_segmentation_fault(int, siginfo_t *info, void *context)
 {
     auto &cpu = static_cast<ucontext_t *>(context)->uc_mcontext;
+    if (cpu.gregs[REG_ERR] & 2 && guest_write_fault(info->si_addr))
+        return;
     if (!take_guest_fault(reinterpret_cast<uintptr_t>(info->si_addr), static_cast<uintptr_t>(cpu.gregs[REG_RIP]),
                           cpu.gregs[REG_ERR] & 2)) {
         std::signal(SIGSEGV, SIG_DFL); /* and it happens again */
@@ -67,10 +75,11 @@ inline void on_segmentation_fault(int, siginfo_t *info, void *context)
 }
 #endif
 
-inline void watch_guest_faults(uint8_t *space)
+inline void watch_guest_faults(guest_image *image)
 {
-    if (guest_fault_space.exchange(space))
-        return;
+    static std::atomic<bool> installed;
+    guest_fault_space = image->space;
+    if (!installed.exchange(true)) {
 #if defined(_WIN32) && defined(__x86_64__)
     AddVectoredExceptionHandler(1, on_access_violation);
 #elif defined(__linux__) && defined(__x86_64__)
@@ -78,6 +87,10 @@ inline void watch_guest_faults(uint8_t *space)
     action.sa_sigaction = on_segmentation_fault;
     action.sa_flags = SA_SIGINFO | SA_NODEFER;
     sigaction(SIGSEGV, &action, nullptr);
+#endif
+    }
+#if defined(__x86_64__) && (defined(_WIN32) || defined(__linux__))
+    guest_watch_begin(image);
 #endif
 }
 

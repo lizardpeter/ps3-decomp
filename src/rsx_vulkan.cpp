@@ -149,6 +149,7 @@ struct Target {
     bool newer{};       /* guest memory is out of date */
     uint64_t version{}; /* changes with the contents */
     std::vector<uint64_t> pages; /* guest memory as of the last sync */
+    uint64_t watch{}; /* what guest_watch said then */
     uint32_t checked_frame{}, checked_epoch{}, used{};
 
     uint64_t size() const { return static_cast<uint64_t>(height - 1) * pitch + width * format.bytes; }
@@ -388,6 +389,9 @@ public:
     void draw(const State &state, const std::vector<uint32_t> &elements) override;
     void clear(const State &state, uint32_t mask) override;
     void before_access(guest_image *memory, uint32_t address, uint64_t size) override;
+    bool read_later(guest_image *memory, uint32_t address, uint64_t size, uint32_t written, uint64_t written_size,
+                    Then then) override;
+    void settle(bool wait) override;
     void after_write(guest_image *memory, uint32_t address, uint64_t size) override;
     void flip(const State &state, uint32_t address, uint32_t pitch, uint32_t width, uint32_t height,
               uint32_t *pixels) override;
@@ -481,6 +485,7 @@ private:
     void create_target_image(Target &t);
     void load_rows(guest_image *memory, Target &t, uint32_t first, uint32_t rows);
     void write_back(guest_image *memory, Target &t);
+    void settle_range(uint32_t address, uint64_t size);
     void remember_pages(guest_image *memory, Target &t);
     void check_guest(guest_image *memory, Target &t, bool force);
     void remove_overlaps(guest_image *memory, uint32_t address, uint64_t size, const Target *keep);
@@ -562,6 +567,19 @@ private:
     uint32_t errors_{};
     uint32_t stalls_{};
     bool trace_{};
+
+    /* Copies that read_later began, in order. */
+    struct Later {
+        VkFence fence;
+        Slice data;
+        ColorFormat format;
+        uint32_t width, height, pitch, offset;
+        uint32_t written;
+        uint64_t written_size;
+        Then then;
+    };
+    std::vector<Later> later_;
+    std::vector<VkFence> spare_fences_;
     Profile profile_;
 };
 
@@ -779,6 +797,10 @@ Renderer::~Renderer()
 {
     if (device_ && vk.DeviceWaitIdle) {
         vk.DeviceWaitIdle(device_);
+        for (const Later &l : later_)
+            vk.DestroyFence(device_, l.fence, nullptr);
+        for (const VkFence fence : spare_fences_)
+            vk.DestroyFence(device_, fence, nullptr);
         for (auto &t : targets_)
             destroy_image(t->image);
         for (auto &[key, upload] : uploads_)
@@ -1251,6 +1273,7 @@ void Renderer::write_back(guest_image *memory, Target &t)
 
 void Renderer::remember_pages(guest_image *memory, Target &t)
 {
+    t.watch = guest_watch(memory, t.address, t.size());
     t.pages.clear();
     t.checked_frame = frame_number_;
     t.checked_epoch = epoch_;
@@ -1264,6 +1287,8 @@ void Renderer::remember_pages(guest_image *memory, Target &t)
 void Renderer::check_guest(guest_image *memory, Target &t, bool force)
 {
     if (!force && t.checked_frame == frame_number_ && t.checked_epoch == epoch_)
+        return;
+    if (guest_watch(memory, t.address, t.size()) == t.watch)
         return;
     const std::vector<uint64_t> before = std::move(t.pages);
     remember_pages(memory, t);
@@ -1524,6 +1549,7 @@ VkImageView Renderer::texture(const State &state, uint32_t unit, const Bound &bo
     };
     if (!layout.span || !address)
         return nothing();
+    settle_range(address, layout.span);
     Image *image = from_target(state.mem_, address, layout, regs, control3, bound);
     /* Guest memory does not matter for a picture that the GPU has: XMB reads the screen behind it for every icon. */
     textures_.bind(state.mem_, address, regs, control3, info, true, !image);
@@ -1885,6 +1911,7 @@ bool Renderer::build_mesh(const State &state, const std::vector<uint32_t> &eleme
             mesh.strides[i] = 16;
         }
     }
+    mesh.indices.reserve(order.size() * 3);
     /* Vulkan takes flat values from the first vertex, the RSX from the last. */
     each_run(order, [&](const uint32_t *run, size_t length) {
         each_primitive(state.reg(begin_end), length, [&](size_t a, size_t b, size_t c) {
@@ -2289,8 +2316,74 @@ void Renderer::clear(const State &state, uint32_t mask)
 
 /* ---- Sharing with guest memory ---- */
 
+bool Renderer::read_later(guest_image *memory, uint32_t address, uint64_t size, uint32_t written, uint64_t written_size,
+                          Then then)
+{
+    TargetPointer source;
+    for (const TargetPointer &t : targets_)
+        if (t->overlaps(address, size) && std::exchange(source, t))
+            return false;
+    if (!source || !source->newer || source->depth || address < source->address
+        || address + size > source->address + source->size())
+        return false;
+    settle_range(address, size);
+    check_guest(memory, *source, false);
+    Target &t = *source;
+    t.used = frame_number_;
+    const Slice data = stream(static_cast<VkDeviceSize>(t.width) * t.format.bytes * t.height);
+    move(t.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    const VkBufferImageCopy region{data.offset, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {t.width, t.height, 1}};
+    vk.CmdCopyImageToBuffer(command_, t.image.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, data.buffer, 1, &region);
+    VkFence fence{};
+    if (!spare_fences_.empty()) {
+        fence = spare_fences_.back();
+        spare_fences_.pop_back();
+        check(vk.ResetFences(device_, 1, &fence), "vkResetFences");
+    } else {
+        const VkFenceCreateInfo info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0};
+        check(vk.CreateFence(device_, &info, nullptr, &fence), "vkCreateFence");
+    }
+    submit({}, {}, fence);
+    begin_commands();
+    later_.push_back({fence, data, t.format, t.width, t.height, t.pitch, address - t.address, written, written_size, std::move(then)});
+    return true;
+}
+
+void Renderer::settle(bool wait)
+{
+    while (!later_.empty()) {
+        if (vk.WaitForFences(device_, 1, &later_.front().fence, VK_TRUE, 0) != VK_SUCCESS) {
+            if (!wait)
+                return;
+            const Profile::Scope waits(profile_, Profile::stalled);
+            ++profile_.stalls;
+            check(vk.WaitForFences(device_, 1, &later_.front().fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        }
+        const Later done = std::move(later_.front());
+        later_.erase(later_.begin());
+        spare_fences_.push_back(done.fence);
+        const size_t row = static_cast<size_t>(done.width) * done.format.bytes;
+        Target shape;
+        shape.format = done.format;
+        std::vector<uint8_t> bytes(static_cast<size_t>(done.height - 1) * done.pitch + row);
+        for (uint32_t y = 0; y < done.height; ++y)
+            convert(shape, bytes.data() + static_cast<size_t>(y) * done.pitch, done.data.data + y * row, done.width, true);
+        done.then(bytes.data() + done.offset);
+    }
+}
+
+/* Before the RSX itself uses what a copy will write. */
+void Renderer::settle_range(uint32_t address, uint64_t size)
+{
+    if (std::any_of(later_.begin(), later_.end(), [&](const Later &l) {
+            return address < l.written + l.written_size && l.written < address + size;
+        }))
+        settle(true);
+}
+
 void Renderer::before_access(guest_image *memory, uint32_t address, uint64_t size)
 {
+    settle_range(address, size);
     if (std::none_of(targets_.begin(), targets_.end(),
                      [&](const TargetPointer &t) { return t->newer && t->overlaps(address, size); }))
         return;
@@ -2318,6 +2411,7 @@ void Renderer::after_write(guest_image *memory, uint32_t address, uint64_t size)
 
 void Renderer::sync(guest_image *memory)
 {
+    settle(true);
     for (const TargetPointer &t : targets_) {
         write_back(memory, *t);
         retire(t->image);

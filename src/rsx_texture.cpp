@@ -407,12 +407,17 @@ void TextureCache::bind(guest_image *memory, uint32_t address, const uint32_t re
     /* Rehashes at most once per frame and GPU write. Tracked callers do not report their draws,
      * so small textures, which VSH may rewrite within a frame, are always checked. */
     const auto refresh = [&](Entry &entry) {
-        if (entry.known && entry.frame == frame_ && entry.epoch == epoch_ && !(tracked && span <= 65536))
+        const uint64_t watch = guest_watch(memory, address, span);
+        if (entry.known && entry.watch == watch)
+            return true;
+        /* Something was written, so look at everything, unless these pages can't be watched. */
+        const bool certain = !(watch & 1);
+        if (!certain && entry.known && entry.frame == frame_ && entry.epoch == epoch_ && !(tracked && span <= 65536))
             return true;
         /* A large picture that has not changed for half a second is checked one part per frame, and in full when
          * that part differs. Reading 8 MB each frame costs more than all drawing. */
         const size_t part = span / entry.parts.size();
-        if (tracked && span >= 1 << 20 && entry.known) {
+        if (!certain && tracked && span >= 1 << 20 && entry.known) {
             const size_t i = frame_ % entry.parts.size();
             if (entry.frame == frame_ && entry.steady >= 30)
                 return true;
@@ -437,6 +442,7 @@ void TextureCache::bind(guest_image *memory, uint32_t address, const uint32_t re
         else if (entry.frame != frame_)
             ++entry.steady;
         entry.known = true;
+        entry.watch = watch;
         entry.hash = hash;
         entry.frame = frame_;
         entry.epoch = epoch_;

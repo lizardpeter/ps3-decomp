@@ -93,6 +93,7 @@ private:
         /* For large ones: a hash of every sixteenth part, and for how many frames nothing changed. */
         std::array<uint64_t, 16> parts{};
         uint32_t steady{};
+        uint64_t watch{}; /* what guest_watch said when the hash was right */
     };
     std::unordered_map<uint64_t, Entry> entries_;
     uint32_t frame_{}, epoch_{};

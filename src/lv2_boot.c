@@ -963,11 +963,12 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         puts(" sys_timer_sleep");
         return 0;
     case 119:
-        /* Hardware clock. VSH adds /setting/dateTime/diffTime to it at 0x47b49c. */
+        /* The clock chip only counts seconds. VSH adds /setting/dateTime/diffTime to it at 0x47b49c, and takes a
+         * difference of 0 for a clock that was never set (then it is 2012). So it counts from 2000-01-01. */
         printf(" sys_rtc_read (0x%" PRIx64 ")\n", args[0]);
         if (!guest_span(memory, args[0], 8, true))
             return CELL_EFAULT;
-        guest_write(memory, args[0], 8, (uint64_t)time(NULL));
+        guest_write(memory, args[0], 8, (uint64_t)time(NULL) - UINT64_C(946684800));
         return 0;
     case 143:
         printf(" sys_time_set_timezone (tz=%" PRId64 ", dst=%" PRId64 ")\n",
@@ -1803,7 +1804,15 @@ uint32_t lv2_boot_call(struct lv2_boot *lv2, struct guest_image *memory, uint64_
         uint8_t *buf = size ? guest_span(memory, args[1], size, true) : NULL;
         if (size && !buf)
             return CELL_EFAULT;
-        return host_random(buf, size) ? 0 : CELL_EIO;
+        for (uint32_t done = 0; done < size;) { /* the host's kernel can't write pages that guest_watch protects */
+            uint8_t block[256];
+            const uint32_t part = size - done < sizeof block ? size - done : (uint32_t)sizeof block;
+            if (!host_random(block, part))
+                return CELL_EIO;
+            memcpy(buf + done, block, part);
+            done += part;
+        }
+        return 0;
     }
     case 866:
         printf(" sys_ss_secure_rtc (0x%" PRIx64 ")\n", args[0]);
