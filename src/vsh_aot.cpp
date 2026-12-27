@@ -1506,11 +1506,19 @@ struct FastFnSlot {
 };
 
 static std::vector<FastFnSlot> g_fn_hash;
+static const FastFnSlot *g_fn_hash_data = nullptr;
 static uint32_t g_fn_hash_mask = 0;
-static std::once_flag g_fn_hash_once;
+
+/* Small direct-mapped cache (32 KB) in front of the multi-MB full hash table.
+ * All PPU threads hold execution_lock while calling ps3_indirect_call_to, so no
+ * extra synchronization is needed. */
+static constexpr uint32_t kFnCacheMask = 2047;
+static FastFnSlot g_fn_cache[kFnCacheMask + 1];
 
 static void init_fn_hash()
 {
+    if (g_fn_hash_data)
+        return;
     size_t count = 0;
     for (const vsh_function *const *table = vsh_function_tables; *table; ++table)
         for (const vsh_function *function = *table; function->code; ++function)
@@ -1519,7 +1527,9 @@ static void init_fn_hash()
     while (cap < count * 2 + 16)
         cap <<= 1;
     g_fn_hash.assign(cap, FastFnSlot{0, nullptr});
+    g_fn_hash_data = g_fn_hash.data();
     g_fn_hash_mask = static_cast<uint32_t>(cap - 1);
+    std::memset(g_fn_cache, 0, sizeof(g_fn_cache));
     for (const vsh_function *const *table = vsh_function_tables; *table; ++table)
         for (const vsh_function *function = *table; function->code; ++function) {
             uint32_t h = ((function->address >> 2) * UINT32_C(2654435761)) & g_fn_hash_mask;
@@ -1532,12 +1542,18 @@ static void init_fn_hash()
 extern "C" void ps3_indirect_call_to(ppu_context *ctx, uint32_t target)
 {
     safe_point(ctx);
-    std::call_once(g_fn_hash_once, init_fn_hash);
-    const FastFnSlot *tbl = g_fn_hash.data();
+    const uint32_t cidx = ((target >> 2) ^ (target >> 13)) & kFnCacheMask;
+    FastFnSlot &slot = g_fn_cache[cidx];
+    if (slot.addr == target && slot.func) [[likely]] {
+        slot.func(ctx);
+        return;
+    }
+    const FastFnSlot *tbl = g_fn_hash_data;
     const uint32_t mask = g_fn_hash_mask;
     uint32_t h = ((target >> 2) * UINT32_C(2654435761)) & mask;
     while (tbl[h].func) {
         if (tbl[h].addr == target) {
+            slot = tbl[h];
             tbl[h].func(ctx);
             return;
         }
@@ -2026,6 +2042,7 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
         return false;
     }
     want_precise_timers();
+    init_fn_hash();
     if (!image->space) {
         std::fputs("This needs 4 GB of free address space\n", stderr);
         return false;
