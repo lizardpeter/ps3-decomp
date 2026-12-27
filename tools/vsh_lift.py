@@ -1068,6 +1068,85 @@ def apply_prx_var_imports(module, data, base, var_providers, fn_providers):
     return patched
 
 
+PRX_IMPORT_STUB_RE = re.compile(
+    r"void (func_[0-9A-F]{8})\(ppu_context\* __restrict ctx\) \{\n"
+    r"ctx->gpr\[12\] = \(int64_t\)\(int32_t\)\(0\);\n"
+    r"ctx->gpr\[12\] = ctx->gpr\[12\] \| \(\(uint64_t\)0x([0-9A-Fa-f]+) << 16\);\n"
+    r"ctx->gpr\[12\] = vm_read32\(ctx->gpr\[12\] \+ (-?0x[0-9A-Fa-f]+)\);\n"
+    r"vm_write64\(ctx->gpr\[1\] \+ 0x28, ctx->gpr\[2\]\);\n"
+    r"ctx->gpr\[0\] = ctx->lr;\n"
+    r"vm_write64\(ctx->gpr\[1\] \+ 0x20, ctx->gpr\[0\]\);\n"
+    r"ctx->gpr\[0\] = vm_read32\(ctx->gpr\[12\] \+ 0x0\);\n"
+    r"ctx->gpr\[2\] = vm_read32\(ctx->gpr\[12\] \+ 0x4\);\n"
+    r"ctx->ctr = ctx->gpr\[0\];\n"
+    r"ctx->cia = 0x[0-9a-f]+u; ctx->lr = 0x([0-9A-F]+); ps3_indirect_call\(ctx\); DRAIN_TRAMPOLINE\(ctx\);\n"
+    r"b_[0-9A-F]+: ;\n"
+    r"ctx->gpr\[0\] = vm_read64\(ctx->gpr\[1\] \+ 0x20\);\n"
+    r"ctx->lr = ctx->gpr\[0\];\n"
+    r"ctx->gpr\[2\] = vm_read64\(ctx->gpr\[1\] \+ 0x28\);\n"
+    r"return;\n"
+    r"\}"
+)
+
+# Targets intercepted by ps3_indirect_call in src/vsh_aot.cpp (must stay indirect).
+HOOKED_PRX_TARGETS = {0x08f10e4c, 0x08f11060}
+
+
+def collect_prx_import_slots(module, data, base, fn_providers):
+    """Map PRX OPD-pointer import slot addresses to resolved target OPD addresses."""
+    imp_top, imp_end = struct.unpack_from(">II", module.data, module.modinfo_off + 0x2c)
+    slots = {}
+    off = imp_top
+    while off < imp_end:
+        size = data[off]
+        if size < 36:
+            break
+        _, funcs, _ = struct.unpack_from(">HHH", data, off + 4)
+        name_ptr, fnid_ptr, fstub_ptr, _, _ = struct.unpack_from(">IIIII", data, off + 16)
+        if name_ptr and funcs and fnid_ptr and fstub_ptr:
+            name_off = name_ptr - base
+            name_end = data.find(b"\0", name_off)
+            lib = data[name_off:name_end].decode("ascii", errors="ignore")
+            for i in range(funcs):
+                nid, = struct.unpack_from(">I", data, (fnid_ptr - base) + i * 4)
+                target_opd = fn_providers.get((lib, nid))
+                if target_opd is not None:
+                    slots[(fstub_ptr + i * 4) & 0xffffffff] = target_opd
+        off += size
+    return slots
+
+
+def devirtualize_prx_stubs(body, direct_stubs):
+    """Replace statically resolved PRX import stubs with direct C++ calls."""
+    if not direct_stubs:
+        return body, 0
+    count = 0
+
+    def repl(match):
+        nonlocal count
+        fn_name, hi_hex, lo_hex, ret_hex = match.groups()
+        slot = ((int(hi_hex, 16) << 16) + int(lo_hex, 16)) & 0xffffffff
+        resolved = direct_stubs.get(slot)
+        if resolved is None:
+            return match.group(0)
+        target_code, target_toc = resolved
+        count += 1
+        return (
+            f"void {fn_name}(ppu_context* __restrict ctx) {{\n"
+            f"vm_write64(ctx->gpr[1] + 0x28, ctx->gpr[2]);\n"
+            f"vm_write64(ctx->gpr[1] + 0x20, ctx->lr);\n"
+            f"ctx->gpr[2] = 0x{target_toc:08x}u;\n"
+            f"ctx->lr = 0x{ret_hex}u;\n"
+            f"func_{target_code:08X}(ctx); DRAIN_TRAMPOLINE(ctx);\n"
+            f"ctx->lr = vm_read64(ctx->gpr[1] + 0x20);\n"
+            f"ctx->gpr[2] = vm_read64(ctx->gpr[1] + 0x28);\n"
+            f"return;\n"
+            f"}}"
+        )
+
+    return PRX_IMPORT_STUB_RE.sub(repl, body), count
+
+
 def prepare_prx_module(image, vsh, path, prx_type, providers, preloaded=None):
     info = KNOWN_PRX.get(path.name)
     if not info:
@@ -1361,6 +1440,7 @@ def main():
     prepared_prx = []
     prx_entries = set()
     post_audio_entries = set()
+    prx_import_slots = {}
     if prx_paths:
         from lift_prx import Prx
         vsh_exports = libraries(vsh, EXPORTS)
@@ -1397,6 +1477,7 @@ def main():
         total_vpatches = 0
         for path, name, module, base, data in preloaded_prx:
             total_vpatches += apply_prx_var_imports(module, data, base, var_providers, fn_providers)
+            prx_import_slots.update(collect_prx_import_slots(module, data, base, fn_providers))
         print(f"Applied {total_vpatches} static PRX variable/fnptr-import patches")
         for path, _, module, _, data in preloaded_prx:
             meta, entries, budget = prepare_prx_module(image, vsh, path, Prx, providers, preloaded=(module, data))
@@ -1801,10 +1882,22 @@ def main():
     shards_dir.mkdir(parents=True, exist_ok=True)
     shard_preamble = preamble.replace('#include "ppu_recomp.h"', '#include "ppu_recomp_base.h"', 1)
 
+    direct_stubs = {}
+    for slot_addr, opd_addr in prx_import_slots.items():
+        try:
+            target_code, target_toc = image.u32s(opd_addr, 2)
+        except Exception:
+            continue
+        if target_code in joiner.entries and target_code not in HOOKED_PRX_TARGETS:
+            direct_stubs[slot_addr] = (target_code, target_toc)
+
     manifest = []
     fn_ref_re = re.compile(r'\bfunc_[0-9A-F]{8}\b')
+    total_devirt = 0
     for bucket in sorted(buckets):
         body = "\n".join(joiner.function(members, body_of) for members in buckets[bucket]) + "\n"
+        body, devirt_count = devirtualize_prx_stubs(body, direct_stubs)
+        total_devirt += devirt_count
         refs = sorted(set(fn_ref_re.findall(body)))
         decls = "\n".join(f"void {r}(ppu_context* ctx);" for r in refs)
         if "vsh_aot_spin(ctx);" in body:
@@ -1813,6 +1906,8 @@ def main():
         shard_src = f"{shard_preamble}\n{decls}\n\n{body}"
         lifter.write_if_changed(str(shards_dir / shard_name), shard_src)
         manifest.append(shard_name)
+    if total_devirt:
+        print(f"Devirtualized {total_devirt} PRX import stubs to direct C++ calls.")
 
     # Every function's address, for calls through pointers, in parts that a compiler can hold.
     parts = {}
