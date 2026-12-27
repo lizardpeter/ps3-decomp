@@ -619,3 +619,5 @@ bool guest_load_vsh(struct guest_image *image, const char *path)
         guest_release(image);
     return loaded;
 }
+
+uint8_t guest_line_locks[64][64];

@@ -157,6 +157,7 @@ Default keyboard bindings in `PS3_VSH_WINDOW=1` mode:
 
 Useful headless / debugging environment variables:
 - `PS3_VSH_RENDERER=software` — draw on the CPU instead of with Vulkan.
+- `PS3_VSH_PARALLEL_PPU=1` — run PPU threads concurrently across host CPU cores (taking the execution lock only during LV2 syscalls), synchronized with SPUs via striped 128-byte cache-line atomics.
 - `PS3_VSH_FPS=1` — log the frame rate, the queued sound and the dropouts every two seconds. `[USE]` lines show the processor use of the busiest threads.
 - `PS3_VSH_AUDIO=shared|exclusive|off` — see [Sound](#sound). `PS3_VSH_AUDIO_CAPTURE=<FILE>` records what VSH plays to a WAV file.
 - `PS3_VSH_LOG=all` — log every system call. Normally only the first 200 of each kind are.

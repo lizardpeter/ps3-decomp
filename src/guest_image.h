@@ -69,6 +69,27 @@ uint8_t *guest_span(struct guest_image *image, uint64_t address, size_t size, bo
 uint64_t guest_read(struct guest_image *image, uint64_t address, size_t size);
 void guest_write(struct guest_image *image, uint64_t address, size_t size, uint64_t value);
 
+/* Striped 128-byte cache-line reservation locks shared by PPU lwarx/stwcx. and SPU getllar/putllc.
+ * Each stripe sits on its own 64-byte host cache line to avoid false sharing. */
+extern uint8_t guest_line_locks[64][64];
+
+static inline void guest_line_lock(uint32_t address)
+{
+    uint8_t *slot = &guest_line_locks[(address >> 7) & 63u][0];
+    while (__atomic_test_and_set(slot, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(slot, __ATOMIC_RELAXED)) {
+#if defined(__x86_64__) || defined(_M_X64)
+            __builtin_ia32_pause();
+#endif
+        }
+    }
+}
+
+static inline void guest_line_unlock(uint32_t address)
+{
+    __atomic_clear(&guest_line_locks[(address >> 7) & 63u][0], __ATOMIC_RELEASE);
+}
+
 #ifdef __cplusplus
 }
 #endif

@@ -104,7 +104,7 @@ struct Dispatch {
     lv2_boot *lv2{};
     uint64_t stop_pc{};
     const char *reason{};
-    bool shutting_down{};
+    std::atomic<bool> shutting_down{};
     unsigned completed_constructors{};
     VshPrxRegistry prx{};
     VshFs fs{};
@@ -130,6 +130,7 @@ struct Dispatch {
 };
 
 uint64_t rsx_put; /* where the FIFO's put pointer is, or 0 */
+bool g_parallel_ppu = false;
 thread_local Dispatch *active;
 thread_local PpuRunner *current;
 thread_local std::unique_lock<std::mutex> *execution_lock;
@@ -195,6 +196,8 @@ void Changes::notify_all()
 
 extern "C" [[noreturn]] void vsh_aot_stop(ppu_context *ctx, uint64_t address, const char *reason)
 {
+    if (execution_lock && !execution_lock->owns_lock())
+        execution_lock->lock();
     std::fflush(stdout);
     if (!active->shutting_down) {
         std::fprintf(stderr, "AOT %s at 0x%08" PRIx64 " (from 0x%08" PRIx64
@@ -301,6 +304,11 @@ static bool wait_for_change()
  * two take turns. */
 static inline void safe_point(ppu_context *ctx)
 {
+    if (g_parallel_ppu) {
+        if (active->shutting_down.load(std::memory_order_relaxed)) [[unlikely]]
+            std::longjmp(current->halt, 1);
+        return;
+    }
     const bool system = execution->wanted(std::min(current->priority, ordinary_priority));
     if (!system && !(current->priority >= ordinary_priority && execution->shared())) [[likely]]
         return;
@@ -327,6 +335,11 @@ static inline void safe_point(ppu_context *ctx)
 extern "C" void vsh_aot_spin(ppu_context *ctx)
 {
     ctx->reserve_valid = 0;
+    if (g_parallel_ppu) {
+        std::this_thread::yield();
+        stop_if_shutting_down();
+        return;
+    }
     execution->step_aside();
     current->running_since = Clock::now();
     stop_if_shutting_down();
@@ -913,8 +926,13 @@ static void worker_entry(Dispatch *state, PpuRunner *worker, uint32_t address)
     if (const auto *thread = lv2_boot_get_ppu_thread(state->lv2, worker->id))
         processor_use::name("PPU " + std::string(thread->name, strnlen(thread->name, sizeof thread->name)));
     state->changed.notify_all();
-    if (setjmp(worker->halt) == 0 && !state->shutting_down)
+    if (setjmp(worker->halt) == 0 && !state->shutting_down) {
+        if (g_parallel_ppu)
+            lock.unlock();
         run_lifted(&worker->cpu, address);
+    }
+    if (!lock.owns_lock())
+        lock.lock();
     worker->exited = true;
     worker->waiting = WaitKind::none;
     update_urgent_work(state, worker->priority);
@@ -979,6 +997,21 @@ static uint32_t start_worker(uint32_t id)
 
 extern "C" void lv2_syscall(ppu_context *ctx)
 {
+    struct SyscallLockGuard {
+        bool acquired = false;
+        SyscallLockGuard()
+        {
+            if (g_parallel_ppu && execution_lock && !execution_lock->owns_lock()) {
+                execution_lock->lock();
+                acquired = true;
+            }
+        }
+        ~SyscallLockGuard()
+        {
+            if (acquired && execution_lock && execution_lock->owns_lock())
+                execution_lock->unlock();
+        }
+    } syscall_lock;
     ctx->reserve_valid = 0;
     safe_point(ctx);
     const auto number = ctx->gpr[11];
@@ -1509,11 +1542,9 @@ static std::vector<FastFnSlot> g_fn_hash;
 static const FastFnSlot *g_fn_hash_data = nullptr;
 static uint32_t g_fn_hash_mask = 0;
 
-/* Small direct-mapped cache (32 KB) in front of the multi-MB full hash table.
- * All PPU threads hold execution_lock while calling ps3_indirect_call_to, so no
- * extra synchronization is needed. */
+/* Per-thread direct-mapped cache (32 KB) in front of the multi-MB full hash table. */
 static constexpr uint32_t kFnCacheMask = 2047;
-static FastFnSlot g_fn_cache[kFnCacheMask + 1];
+static thread_local FastFnSlot g_fn_cache[kFnCacheMask + 1];
 
 static void init_fn_hash()
 {
@@ -1529,7 +1560,6 @@ static void init_fn_hash()
     g_fn_hash.assign(cap, FastFnSlot{0, nullptr});
     g_fn_hash_data = g_fn_hash.data();
     g_fn_hash_mask = static_cast<uint32_t>(cap - 1);
-    std::memset(g_fn_cache, 0, sizeof(g_fn_cache));
     for (const vsh_function *const *table = vsh_function_tables; *table; ++table)
         for (const vsh_function *function = *table; function->code; ++function) {
             uint32_t h = ((function->address >> 2) * UINT32_C(2654435761)) & g_fn_hash_mask;
@@ -2012,14 +2042,20 @@ static void dispatch(Dispatch *state, uint32_t address)
     execution_lock = &lock;
     PpuRunner &main = state->main;
     if (setjmp(main.halt) == 0) {
+        if (g_parallel_ppu)
+            lock.unlock();
         run_lifted(&main.cpu, address);
         /* This top-level entry continues the legacy bootstrap's 0x1038c call. */
         constexpr uint32_t startup_return = 0x10390;
         if (main.cpu.lr != startup_return)
             vsh_aot_stop(&main.cpu, main.cpu.lr, "unexpected libc return");
         run_lifted(&main.cpu, startup_return);
+        if (!lock.owns_lock())
+            lock.lock();
         state->stop_pc = main.cpu.lr;
     }
+    if (!lock.owns_lock())
+        lock.lock();
     main.exited = true;
     state->shutting_down = true;
     state->changed.notify_all();
@@ -2043,6 +2079,8 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
     }
     want_precise_timers();
     init_fn_hash();
+    if (const char *par = std::getenv("PS3_VSH_PARALLEL_PPU"))
+        g_parallel_ppu = par[0] == '1';
     if (!image->space) {
         std::fputs("This needs 4 GB of free address space\n", stderr);
         return false;

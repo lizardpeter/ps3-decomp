@@ -88,20 +88,51 @@ static inline void vm_raw_st16(uint64_t address, const void *data)
     *reinterpret_cast<volatile Unaligned *>(vm_base + static_cast<uint32_t>(address)) = value;
 }
 
-/* Guest code and memory accesses run under the same execution lock. */
+/* Striped 128-byte cache-line reservation locks (defined in guest_image.c), shared with SPU getllar/putllc. */
+extern "C" uint8_t guest_line_locks[64][64];
+
+static inline void ppu_line_lock(uint32_t address)
+{
+    uint8_t *slot = &guest_line_locks[(address >> 7) & 63u][0];
+    while (__atomic_test_and_set(slot, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(slot, __ATOMIC_RELAXED)) {
+#if defined(__x86_64__) || defined(_M_X64)
+            __builtin_ia32_pause();
+#endif
+        }
+    }
+}
+
+static inline void ppu_line_unlock(uint32_t address)
+{
+    __atomic_clear(&guest_line_locks[(address >> 7) & 63u][0], __ATOMIC_RELEASE);
+}
+
 static inline int ppu_stwcx32(uint64_t address, uint32_t expected, uint32_t value)
 {
-    if (vm_read32(address) != expected)
-        return 0;
-    vm_write32(address, value);
-    return 1;
+    const uint32_t ea = static_cast<uint32_t>(address);
+    uint32_t expected_be = __builtin_bswap32(expected);
+    const uint32_t value_be = __builtin_bswap32(value);
+    ppu_line_lock(ea);
+    auto *ptr = reinterpret_cast<uint32_t *>(vm_base + ea);
+    const int ok = __atomic_compare_exchange_n(ptr, &expected_be, value_be, false,
+                                               __ATOMIC_ACQ_REL, __ATOMIC_RELAXED) ? 1 : 0;
+    ppu_line_unlock(ea);
+    if (ok && ea == vm_rsx_put) [[unlikely]]
+        vm_rsx_put_written();
+    return ok;
 }
 static inline int ppu_stdcx64(uint64_t address, uint64_t expected, uint64_t value)
 {
-    if (vm_read64(address) != expected)
-        return 0;
-    vm_write64(address, value);
-    return 1;
+    const uint32_t ea = static_cast<uint32_t>(address);
+    uint64_t expected_be = __builtin_bswap64(expected);
+    const uint64_t value_be = __builtin_bswap64(value);
+    ppu_line_lock(ea);
+    auto *ptr = reinterpret_cast<uint64_t *>(vm_base + ea);
+    const int ok = __atomic_compare_exchange_n(ptr, &expected_be, value_be, false,
+                                               __ATOMIC_ACQ_REL, __ATOMIC_RELAXED) ? 1 : 0;
+    ppu_line_unlock(ea);
+    return ok;
 }
 
 #endif

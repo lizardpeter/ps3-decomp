@@ -503,10 +503,15 @@ void VshSpu::Thread::atomic(uint32_t command, uint32_t lsa, uint32_t ea)
         fault("bad atomic", ea, line_size);
         return;
     }
+    struct LineGuard {
+        uint32_t ea;
+        explicit LineGuard(uint32_t address) : ea(address) { guest_line_lock(ea); }
+        ~LineGuard() { guest_line_unlock(ea); }
+    };
     switch (command) {
     case getllar: {
         {
-            const std::lock_guard lock(spu.line_);
+            const LineGuard lock(ea);
             std::memcpy(reserved_line, line, line_size);
         }
         std::memcpy(local_store + lsa, reserved_line, line_size);
@@ -524,9 +529,8 @@ void VshSpu::Thread::atomic(uint32_t command, uint32_t lsa, uint32_t ea)
                 events |= event_reservation;
             return;
         }
-        /* PPU code holds the execution lock, so it can't see or make a partial update. */
-        const std::lock_guard execution(spu.execution_);
-        const std::lock_guard lock(spu.line_);
+        /* Synchronizes per 128-byte cache line with both other SPUs and PPU stwcx./stdcx. */
+        const LineGuard lock(ea);
         if (std::memcmp(line, reserved_line, line_size)) {
             events |= event_reservation;
             return;
@@ -537,8 +541,7 @@ void VshSpu::Thread::atomic(uint32_t command, uint32_t lsa, uint32_t ea)
     }
     case putlluc:
     case putqlluc: {
-        const std::lock_guard execution(spu.execution_);
-        const std::lock_guard lock(spu.line_);
+        const LineGuard lock(ea);
         std::memcpy(line, local_store + lsa, line_size);
         if (reservation == ea)
             reserved = false;
