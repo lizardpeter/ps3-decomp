@@ -157,6 +157,14 @@ uint32_t VshFs::mount_request(guest_image *memory, const uint64_t args[3])
         std::puts("  Mounted /dev_hdd1");
         return 0;
     }
+    if (path == "/dev_usb000" && !usb0_root_.empty()) {
+        std::puts("  Mounted /dev_usb000");
+        return 0;
+    }
+    if (path == "/dev_bdvd" && !bdvd_root_.empty()) {
+        std::puts("  Mounted /dev_bdvd");
+        return 0;
+    }
     return not_implemented;
 }
 
@@ -294,7 +302,7 @@ uint32_t VshFs::control(guest_image *memory, uint32_t fd, uint32_t operation, ui
 }
 
 bool VshFs::configure(const char *flash_root, const char *flash2_root, const char *flash3_root,
-                      const char *hdd0_root)
+                      const char *hdd0_root, const char *usb0_root, const char *bdvd_root)
 try {
     const auto resolve = [](const char *root, fs::path &destination) {
         if (!root)
@@ -304,7 +312,8 @@ try {
         return !error && fs::is_directory(destination, error);
     };
     return resolve(flash_root, flash_root_) && resolve(flash2_root, flash2_root_)
-        && resolve(flash3_root, flash3_root_) && resolve(hdd0_root, hdd0_root_);
+        && resolve(flash3_root, flash3_root_) && resolve(hdd0_root, hdd0_root_)
+        && resolve(usb0_root, usb0_root_) && resolve(bdvd_root, bdvd_root_);
 } catch (const fs::filesystem_error &) {
     return false;
 }
@@ -338,6 +347,12 @@ uint32_t VshFs::resolve_path(const std::string &path, bool allow_missing_leaf,
         hdd1_tmp = hdd0_root_ / "_hdd1";
         root = &hdd1_tmp;
         writable = true;
+    } else if (mount == "/dev_usb000" && !usb0_root_.empty()) {
+        root = &usb0_root_;
+        writable = true;
+    } else if (mount == "/dev_bdvd" && !bdvd_root_.empty()) {
+        root = &bdvd_root_;
+        writable = false;
     }
     if (!root)
         return not_implemented;

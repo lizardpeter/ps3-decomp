@@ -16,7 +16,8 @@ public:
     uint32_t control(guest_image *memory, uint32_t fd, uint32_t operation, uint64_t argument,
                      uint64_t size);
     bool configure(const char *flash_root, const char *flash2_root, const char *flash3_root,
-                   const char *hdd0_root);
+                   const char *hdd0_root, const char *usb0_root = nullptr,
+                   const char *bdvd_root = nullptr);
     uint32_t open_file(guest_image *memory, const uint64_t args[6]);
     uint32_t read_file(guest_image *memory, uint32_t fd, uint64_t buffer, uint64_t size,
                        uint64_t out);
@@ -84,6 +85,8 @@ private:
     std::filesystem::path flash2_root_;
     std::filesystem::path flash3_root_;
     std::filesystem::path hdd0_root_;
+    std::filesystem::path usb0_root_;
+    std::filesystem::path bdvd_root_;
     std::filesystem::path service_root_;
     std::string service_name_;
     bool flash3_mounted_{};

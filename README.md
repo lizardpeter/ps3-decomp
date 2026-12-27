@@ -49,7 +49,7 @@ python tools/build_vsh.py work/vsh.elf --sdk /path/to/ps3recomp --boot-utility-e
 ./work/vsh-aot/ps3-vsh-boot work/vsh.elf --dev-flash /path/to/dev_flash --dev-flash2 /path/to/guest-flash2 --dev-flash3 /path/to/guest-flash3 --dev-hdd0 /path/to/guest-hdd0
 ```
 
-The host maps the original PRX modules, links their imports (preserving unresolved weak imports), executes their start and stop routines, draws with Vulkan (or in software), and boots all the way into the live **PlayStation 3 4.93 XMB dashboard** (with all 10 `explore_category_*` modules, vertical/horizontal navigation, and submenu entry). The `--dev-flash`, `--dev-flash2`, `--dev-flash3`, and `--dev-hdd0` directories back guest filesystem operations (`/dev_flash` is read-only).
+The host maps the original PRX modules, links their imports (preserving unresolved weak imports), executes their start and stop routines, draws with Vulkan (or in software), and boots all the way into the live **PlayStation 3 4.93 XMB dashboard** (with all 10 `explore_category_*` modules, vertical/horizontal navigation, and submenu entry). The `--dev-flash`, `--dev-flash2`, `--dev-flash3`, `--dev-hdd0`, `--dev-usb0` (`/dev_usb000`, writable), and `--dev-bdvd` (`/dev_bdvd`, read-only) directories back guest filesystem operations (`/dev_flash` is read-only).
 
 The complete XMB needs every module pinned in `tools/vsh_lift.py`, each converted to ELF and passed with its own `--prx-elf`. Lifting all 266 takes about 20 minutes and 6 GB of memory. Compiling the result takes one to three hours the first time, and later builds compile only what changed. Pass `--cpu x86-64-v3` when the machine that will run the build has AVX2: the software renderer and the SPUs are much faster with it.
 

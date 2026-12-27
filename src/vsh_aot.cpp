@@ -2071,7 +2071,8 @@ static void dispatch(Dispatch *state, uint32_t address)
 
 extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *lv2,
                             const char *flash_root, const char *flash2_root,
-                            const char *flash3_root, const char *hdd0_root)
+                            const char *flash3_root, const char *hdd0_root,
+                            const char *usb0_root, const char *bdvd_root)
 {
     if (!vsh_aot_verify_image(image)) {
         std::fputs("VSH executable differs from the generated startup code\n", stderr);
@@ -2089,7 +2090,7 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
     state.memory = image;
     state.lv2 = lv2;
     execution = &state.execution;
-    if (!state.fs.configure(flash_root, flash2_root, flash3_root, hdd0_root)) {
+    if (!state.fs.configure(flash_root, flash2_root, flash3_root, hdd0_root, usb0_root, bdvd_root)) {
         std::fputs("Cannot use the supplied guest filesystem directories\n", stderr);
         return false;
     }
