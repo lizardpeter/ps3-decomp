@@ -91,13 +91,7 @@ bool VshDisplay::use_software()
         return false;
     }
     auto *win = static_cast<SDL_Window *>(window_);
-    bool vsync = true;
-    if (const char *v = std::getenv("PS3_VSH_VSYNC"); v && v[0] == '0')
-        vsync = false;
-    if (const char *r = std::getenv("PS3_VSH_REFRESH");
-        r && (std::strcmp(r, "0") == 0 || std::strcmp(r, "uncapped") == 0 || std::strcmp(r, "unlimited") == 0))
-        vsync = false;
-    const uint32_t ren_flags = SDL_RENDERER_ACCELERATED | (vsync ? SDL_RENDERER_PRESENTVSYNC : 0u);
+    const uint32_t ren_flags = SDL_RENDERER_ACCELERATED | (vsync_ ? SDL_RENDERER_PRESENTVSYNC : 0u);
     auto *ren = SDL_CreateRenderer(win, -1, ren_flags);
     if (!ren)
         ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
@@ -113,6 +107,46 @@ bool VshDisplay::use_software()
 #else
     return false;
 #endif
+}
+
+void VshDisplay::apply_software_vsync()
+{
+#ifdef PS3_VSH_SDL2
+    if (!renderer_ || !window_)
+        return;
+    if (texture_) {
+        SDL_DestroyTexture(static_cast<SDL_Texture *>(texture_));
+        texture_ = nullptr;
+    }
+    SDL_DestroyRenderer(static_cast<SDL_Renderer *>(renderer_));
+    renderer_ = nullptr;
+    tex_w_ = tex_h_ = 0;
+    use_software();
+#endif
+}
+
+void VshDisplay::set_title(const char *title)
+{
+#ifdef PS3_VSH_SDL2
+    if (window_ && title)
+        SDL_SetWindowTitle(static_cast<SDL_Window *>(window_), title);
+#else
+    (void)title;
+#endif
+}
+
+bool VshDisplay::take_cycle_refresh()
+{
+    const bool v = cycle_refresh_pending_;
+    cycle_refresh_pending_ = false;
+    return v;
+}
+
+bool VshDisplay::take_toggle_vsync()
+{
+    const bool v = toggle_vsync_pending_;
+    toggle_vsync_pending_ = false;
+    return v;
 }
 
 double VshDisplay::refresh_rate() const
@@ -133,6 +167,12 @@ double VshDisplay::refresh_rate() const
 
 bool VshDisplay::init(uint32_t width, uint32_t height, bool vulkan)
 {
+    vsync_ = true;
+    if (const char *v = std::getenv("PS3_VSH_VSYNC"); v && v[0] == '0')
+        vsync_ = false;
+    if (const char *r = std::getenv("PS3_VSH_REFRESH");
+        r && (std::strcmp(r, "0") == 0 || std::strcmp(r, "uncapped") == 0 || std::strcmp(r, "unlimited") == 0))
+        vsync_ = false;
     const char *env = std::getenv("PS3_VSH_WINDOW");
     if (!env || env[0] == '\0' || env[0] == '0')
         return false;
@@ -159,7 +199,7 @@ bool VshDisplay::init(uint32_t width, uint32_t height, bool vulkan)
     }
     controller_ = pad;
     active_ = true;
-    std::printf("[DISPLAY] Live SDL2 window open (%ux%u, Arrows/WASD=D-Pad, Enter/Z=Cross, Esc/X=Circle, T=Triangle, Q=Square, Home=PS)\n",
+    std::printf("[DISPLAY] Live SDL2 window open (%ux%u, F2=Cycle FPS/Hz, F3=VSync, F4=FPS Title, F11=Fullscreen)\n",
                 width, height);
     std::fflush(stdout);
     return true;
@@ -212,6 +252,25 @@ bool VshDisplay::poll_input(uint16_t &btn0, uint16_t &btn2, uint16_t &btn3)
     while (SDL_PollEvent(&ev)) {
         if (ev.type == SDL_QUIT)
             return false;
+        if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+            if (ev.key.keysym.scancode == SDL_SCANCODE_F2) {
+                cycle_refresh_pending_ = true;
+            } else if (ev.key.keysym.scancode == SDL_SCANCODE_F3) {
+                vsync_ = !vsync_;
+                apply_software_vsync();
+                toggle_vsync_pending_ = true;
+                std::printf("[DISPLAY] VSync %s\n", vsync_ ? "ON" : "OFF");
+                std::fflush(stdout);
+            } else if (ev.key.keysym.scancode == SDL_SCANCODE_F4) {
+                show_fps_title_ = !show_fps_title_;
+                if (!show_fps_title_)
+                    set_title("PlayStation 3 4.93 XMB (ps3-vsh-boot)");
+            } else if (ev.key.keysym.scancode == SDL_SCANCODE_F11 && window_) {
+                fullscreen_ = !fullscreen_;
+                SDL_SetWindowFullscreen(static_cast<SDL_Window *>(window_),
+                                        fullscreen_ ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0u);
+            }
+        }
         if (ev.type == SDL_CONTROLLERDEVICEADDED && !controller_) {
             if (SDL_IsGameController(ev.cdevice.which)) {
                 controller_ = SDL_GameControllerOpen(ev.cdevice.which);

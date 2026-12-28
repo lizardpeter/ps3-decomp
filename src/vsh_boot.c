@@ -1,9 +1,13 @@
+#if defined(PS3_VSH_AOT) && !defined(_WIN32)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "guest_image.h"
 #include "vsh_aot.h"
 #include "vsh_entry.h"
 
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static uint32_t read_word(void *memory, uint64_t address)
@@ -547,6 +551,44 @@ static bool run_vsh(struct guest_image *memory, const char *flash_root, const ch
     return success;
 }
 
+#ifdef PS3_VSH_AOT
+static void set_host_env(const char *name, const char *value)
+{
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 1);
+#endif
+}
+
+static void print_usage(FILE *out, const char *prog)
+{
+    fprintf(out,
+            "Usage: %s path/to/vsh.elf [options]\n"
+            "\n"
+            "Mounts:\n"
+            "  --dev-flash DIR           /dev_flash (read-only)\n"
+            "  --dev-flash2 DIR          /dev_flash2 (writable)\n"
+            "  --dev-flash3 DIR          /dev_flash3 (writable)\n"
+            "  --dev-hdd0 DIR            /dev_hdd0 (writable)\n"
+            "  --dev-usb0 DIR            /dev_usb000 (writable)\n"
+            "  --dev-bdvd DIR            /dev_bdvd (read-only)\n"
+            "\n"
+            "Display & performance:\n"
+            "  --window                  Open interactive SDL2 window\n"
+            "  --fps <Hz|auto|uncapped>  Set target FPS / refresh rate (alias: --refresh)\n"
+            "  --vsync / --no-vsync      Enable or disable VSync (Vulkan + SDL)\n"
+            "  --display <MODE>          1080p, 1080i, 720p, or 480p\n"
+            "  --renderer <MODE>         vulkan or software\n"
+            "  --show-fps                Log FPS and per-thread CPU usage every 2s\n"
+            "  --single-ppu              Disable multi-core parallel PPU execution\n"
+            "  -h, --help                Show this help\n"
+            "\n"
+            "Window hotkeys: F2=Cycle FPS/Hz  F3=Toggle VSync  F4=FPS Title  F11=Fullscreen\n",
+            prog);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     const char *flash_root = NULL;
@@ -556,28 +598,51 @@ int main(int argc, char **argv)
     const char *usb0_root = NULL;
     const char *bdvd_root = NULL;
 #ifdef PS3_VSH_AOT
-    bool valid = argc >= 2 && argc % 2 == 0;
-    for (int i = 2; valid && i < argc; i += 2) {
-        if (!flash_root && !strcmp(argv[i], "--dev-flash"))
-            flash_root = argv[i + 1];
-        else if (!flash2_root && !strcmp(argv[i], "--dev-flash2"))
-            flash2_root = argv[i + 1];
-        else if (!flash3_root && !strcmp(argv[i], "--dev-flash3"))
-            flash3_root = argv[i + 1];
-        else if (!hdd0_root && !strcmp(argv[i], "--dev-hdd0"))
-            hdd0_root = argv[i + 1];
-        else if (!usb0_root && !strcmp(argv[i], "--dev-usb0"))
-            usb0_root = argv[i + 1];
-        else if (!bdvd_root && !strcmp(argv[i], "--dev-bdvd"))
-            bdvd_root = argv[i + 1];
-        else
+    if (argc >= 2 && (!strcmp(argv[1], "-h") || !strcmp(argv[1], "--help"))) {
+        print_usage(stdout, argv[0]);
+        return 0;
+    }
+    bool valid = argc >= 2;
+    for (int i = 2; valid && i < argc; ++i) {
+        if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
+            print_usage(stdout, argv[0]);
+            return 0;
+        } else if (!strcmp(argv[i], "--window")) {
+            set_host_env("PS3_VSH_WINDOW", "1");
+        } else if (!strcmp(argv[i], "--vsync")) {
+            set_host_env("PS3_VSH_VSYNC", "1");
+        } else if (!strcmp(argv[i], "--no-vsync")) {
+            set_host_env("PS3_VSH_VSYNC", "0");
+        } else if (!strcmp(argv[i], "--show-fps")) {
+            set_host_env("PS3_VSH_FPS", "1");
+        } else if (!strcmp(argv[i], "--single-ppu")) {
+            set_host_env("PS3_VSH_PARALLEL_PPU", "0");
+        } else if (i + 1 >= argc) {
             valid = false;
+        } else if (!flash_root && !strcmp(argv[i], "--dev-flash")) {
+            flash_root = argv[++i];
+        } else if (!flash2_root && !strcmp(argv[i], "--dev-flash2")) {
+            flash2_root = argv[++i];
+        } else if (!flash3_root && !strcmp(argv[i], "--dev-flash3")) {
+            flash3_root = argv[++i];
+        } else if (!hdd0_root && !strcmp(argv[i], "--dev-hdd0")) {
+            hdd0_root = argv[++i];
+        } else if (!usb0_root && !strcmp(argv[i], "--dev-usb0")) {
+            usb0_root = argv[++i];
+        } else if (!bdvd_root && !strcmp(argv[i], "--dev-bdvd")) {
+            bdvd_root = argv[++i];
+        } else if (!strcmp(argv[i], "--fps") || !strcmp(argv[i], "--refresh")) {
+            set_host_env("PS3_VSH_REFRESH", argv[++i]);
+        } else if (!strcmp(argv[i], "--display")) {
+            set_host_env("PS3_VSH_DISPLAY", argv[++i]);
+        } else if (!strcmp(argv[i], "--renderer")) {
+            set_host_env("PS3_VSH_RENDERER", argv[++i]);
+        } else {
+            valid = false;
+        }
     }
     if (!valid) {
-        fprintf(stderr,
-                "Usage: %s path/to/vsh.elf [--dev-flash DIR] [--dev-flash2 DIR]"
-                " [--dev-flash3 DIR] [--dev-hdd0 DIR] [--dev-usb0 DIR] [--dev-bdvd DIR]\n",
-                argv[0]);
+        print_usage(stderr, argv[0]);
 #else
     if (argc != 2) {
         fprintf(stderr, "Usage: %s path/to/vsh.elf\n", argv[0]);

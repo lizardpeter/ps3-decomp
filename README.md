@@ -139,15 +139,27 @@ Closing the window counts as turning the console off. If the program is killed i
 
 ### Interactive live window (SDL2) & runtime flags
 
-If `libsdl2-dev` is installed (`pkg-config sdl2`), `tools/build_vsh.py` automatically compiles with `-DPS3_VSH_SDL2` and links SDL2. Run with `PS3_VSH_WINDOW=1` to open a live interactive XMB window with keyboard and USB/Bluetooth DualShock 3/4/5 gamepad support:
+If `libsdl2-dev` is installed (`pkg-config sdl2`), `tools/build_vsh.py` automatically compiles with `-DPS3_VSH_SDL2` and links SDL2. Run with `--window` (or `PS3_VSH_WINDOW=1`) to open a live interactive XMB window with keyboard and USB/Bluetooth DualShock 3/4/5 gamepad support:
 
 ```sh
-PS3_VSH_WINDOW=1 ./work/vsh-aot/ps3-vsh-boot work/vsh.elf \
+./work/vsh-aot/ps3-vsh-boot work/vsh.elf --window --fps 144 --no-vsync \
   --dev-flash work/dev_flash/dev_flash --dev-flash2 work/flash2 \
   --dev-flash3 work/flash3 --dev-hdd0 work/hdd0
 ```
 
-Default keyboard bindings in `PS3_VSH_WINDOW=1` mode:
+CLI display & performance flags (`--help` lists all options):
+- `--window` — open the interactive SDL2 window.
+- `--fps <Hz|auto|uncapped>` (alias `--refresh`) — set target FPS / refresh rate (e.g. `60`, `120`, `144`, `240`, `30`, `auto`, or `uncapped`).
+- `--vsync` / `--no-vsync` — enable or disable VSync (Vulkan + SDL).
+- `--display <1080p|1080i|720p|480p>`, `--renderer <vulkan|software>`, `--show-fps`, `--single-ppu`.
+
+Live window hotkeys (no restart needed):
+- **`F2`**: Cycle refresh/FPS target (`Auto` → `60 Hz` → `120 Hz` → `144 Hz` → `240 Hz` → `Uncapped` → `30 Hz`)
+- **`F3`**: Toggle VSync on/off
+- **`F4`**: Toggle live FPS/Hz/VSync readout in the window title bar
+- **`F11`**: Toggle borderless fullscreen
+
+Default keyboard bindings in `PS3_VSH_WINDOW=1` / `--window` mode:
 - **Arrow keys / WASD**: D-pad
 - **Enter / Z / Space**: Cross (`✕`)
 - **Escape / X / Backspace**: Circle (`○`)

@@ -34,10 +34,23 @@ public:
        Returns false if the user closed the window. */
     bool poll_input(uint16_t &btn0, uint16_t &btn2, uint16_t &btn3);
 
+    /* Live hotkey triggers (F2 = cycle refresh, F3 = toggle vsync, F4 = title FPS). */
+    bool take_cycle_refresh();
+    bool take_toggle_vsync();
+    bool vsync() const { return vsync_; }
+    bool show_fps_title() const { return show_fps_title_; }
+    void set_title(const char *title);
+
 private:
     bool create_window(uint32_t flags);
+    void apply_software_vsync();
 
     bool active_{};
+    bool vsync_{true};
+    bool fullscreen_{};
+    bool show_fps_title_{true};
+    bool cycle_refresh_pending_{};
+    bool toggle_vsync_pending_{};
     uint32_t tex_w_{};
     uint32_t tex_h_{};
     void *window_{};

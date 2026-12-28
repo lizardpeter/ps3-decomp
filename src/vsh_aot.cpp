@@ -1721,13 +1721,15 @@ static void dispatch(Dispatch *state, uint32_t address)
          * - PS3_VSH_REFRESH=<Hz>                 -> target refresh rate in Hz (10..1000)
          * - PS3_VSH_REFRESH=auto (default)       -> matches host monitor refresh rate when a window is open,
          *                                           or 59.94 Hz when headless. */
+        const auto host_hz = display.active() ? display.refresh_rate() : 0.0;
+        const auto default_hz = host_hz > 0.0 ? host_hz : (60000.0 / 1001.0);
         bool uncapped = false;
-        double refresh_hz = display.active() ? display.refresh_rate() : 0.0;
-        if (refresh_hz <= 0.0)
-            refresh_hz = 60000.0 / 1001.0; /* 59.94 Hz default */
+        double refresh_hz = default_hz;
+        int preset_index = 0; /* 0=Auto, 1=60, 2=120, 3=144, 4=240, 5=Uncapped, 6=30 */
         if (const char *env = std::getenv("PS3_VSH_REFRESH"); env && env[0]) {
             if (std::strcmp(env, "0") == 0 || std::strcmp(env, "uncapped") == 0 || std::strcmp(env, "unlimited") == 0) {
                 uncapped = true;
+                preset_index = 5;
             } else if (std::strcmp(env, "auto") != 0 && std::strcmp(env, "host") != 0) {
                 char *endp = nullptr;
                 const double parsed = std::strtod(env, &endp);
@@ -1735,18 +1737,67 @@ static void dispatch(Dispatch *state, uint32_t address)
                     refresh_hz = parsed;
             }
         }
-        const auto vblank_period = uncapped
+        auto vblank_period = uncapped
             ? std::chrono::milliseconds(1)
             : std::chrono::nanoseconds(static_cast<int64_t>(1e9 / refresh_hz + 0.5));
-        if (uncapped)
-            std::puts("[DISPLAY] Refresh pacing: uncapped (no vblank cap)");
-        else
-            std::printf("[DISPLAY] Refresh pacing: %.2f Hz (period %.3f ms)\n",
-                        refresh_hz, static_cast<double>(vblank_period.count()) / 1e6);
+        const auto log_pacing = [&] {
+            if (uncapped)
+                std::puts("[DISPLAY] Refresh pacing: uncapped (no vblank cap)");
+            else
+                std::printf("[DISPLAY] Refresh pacing: %.2f Hz (period %.3f ms)\n",
+                            refresh_hz, static_cast<double>(vblank_period.count()) / 1e6);
+            std::fflush(stdout);
+        };
+        log_pacing();
         auto next_vblank = Clock::now() + vblank_period;
         auto next_heartbeat = Clock::now() + std::chrono::seconds(2);
+        auto next_title = Clock::now() + std::chrono::milliseconds(500);
+        uint32_t title_flips = 0;
+        auto title_since = Clock::now();
         uint32_t flipped_heads = 0; /* not yet reported */
         while (true) {
+            if (display.active()) {
+                bool refresh_changed = false;
+                if (display.take_cycle_refresh()) {
+                    preset_index = (preset_index + 1) % 7;
+                    static constexpr double presets[7] = {0.0, 60.0, 120.0, 144.0, 240.0, -1.0, 30.0};
+                    const double p = presets[preset_index];
+                    if (p < 0.0) {
+                        uncapped = true;
+                        vblank_period = std::chrono::milliseconds(1);
+                    } else {
+                        uncapped = false;
+                        refresh_hz = p > 0.0 ? p : default_hz;
+                        vblank_period = std::chrono::nanoseconds(static_cast<int64_t>(1e9 / refresh_hz + 0.5));
+                    }
+                    next_vblank = Clock::now() + vblank_period;
+                    log_pacing();
+                    refresh_changed = true;
+                }
+                if (display.take_toggle_vsync())
+                    refresh_changed = true;
+                const auto tnow = Clock::now();
+                if (display.show_fps_title() && (refresh_changed || tnow >= next_title)) {
+                    const double secs = std::chrono::duration<double>(tnow - title_since).count();
+                    const double fps = secs > 0.05 ? static_cast<double>(flip_count - title_flips) / secs : 0.0;
+                    if (secs >= 0.5) {
+                        title_flips = flip_count;
+                        title_since = tnow;
+                    }
+                    next_title = tnow + std::chrono::milliseconds(500);
+                    char buf[160];
+                    if (uncapped) {
+                        std::snprintf(buf, sizeof(buf),
+                                      "PlayStation 3 4.93 XMB | %.1f fps | Uncapped | VSync %s (F2:Hz F3:VSync F11:Full)",
+                                      fps, display.vsync() ? "ON" : "OFF");
+                    } else {
+                        std::snprintf(buf, sizeof(buf),
+                                      "PlayStation 3 4.93 XMB | %.1f fps | %.0f Hz | VSync %s (F2:Hz F3:VSync F11:Full)",
+                                      fps, refresh_hz, display.vsync() ? "ON" : "OFF");
+                    }
+                    display.set_title(buf);
+                }
+            }
             std::unique_lock lock(state->execution.mutex());
             const auto fifo_waiting = [&] {
                 const uint64_t put = rsx_put;
