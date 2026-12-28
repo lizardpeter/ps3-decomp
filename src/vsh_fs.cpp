@@ -353,6 +353,12 @@ uint32_t VshFs::resolve_path(const std::string &path, bool allow_missing_leaf,
     } else if (mount == "/dev_bdvd" && !bdvd_root_.empty()) {
         root = &bdvd_root_;
         writable = false;
+    } else if (mount == "/Silk" && !hdd0_root_.empty()) {
+        hdd1_tmp = hdd0_root_ / "_silk";
+        std::error_code ec;
+        fs::create_directories(hdd1_tmp, ec);
+        root = &hdd1_tmp;
+        writable = true;
     }
     if (!root)
         return not_implemented;
