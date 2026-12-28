@@ -1432,7 +1432,27 @@ def _lift_bucket_worker(item):
 
 
 def _emit_shard_worker(bucket):
-    joiner, packed, buckets, direct_stubs, shard_preamble, shards_dir, lifter = _FORK_SHARD_CTX
+    joiner, packed, buckets, direct_stubs, shard_preamble, shards_dir, cache_dir, preamble_hash, stubs_hash, lifter = _FORK_SHARD_CTX
+    shard_name = f"shard_{bucket:04x}.cpp"
+    shard_path = shards_dir / shard_name
+    scache_path = None
+    if cache_dir is not None:
+        h = hashlib.sha256()
+        h.update(LIFT_CACHE_VERSION.encode())
+        h.update(preamble_hash)
+        h.update(stubs_hash)
+        h.update(struct.pack(">I", bucket))
+        for members in buckets[bucket]:
+            h.update(struct.pack(">I", len(members)))
+            for m in members:
+                h.update(struct.pack(">I", m))
+                h.update(packed[m])
+        scache_path = cache_dir / f"s_{bucket:04x}_{h.hexdigest()[:16]}.txt"
+        if scache_path.exists() and shard_path.exists():
+            try:
+                return bucket, shard_name, int(scache_path.read_text().strip())
+            except Exception:
+                pass
 
     def body_of(start):
         return zlib.decompress(packed[start]).decode().split("\n")
@@ -1443,9 +1463,13 @@ def _emit_shard_worker(bucket):
     decls = "\n".join(f"void {r}(ppu_context* ctx);" for r in refs)
     if "vsh_aot_spin(ctx);" in body:
         decls += '\nextern "C" void vsh_aot_spin(ppu_context*);'
-    shard_name = f"shard_{bucket:04x}.cpp"
     shard_src = f"{shard_preamble}\n{decls}\n\n{body}"
-    lifter.write_if_changed(str(shards_dir / shard_name), shard_src)
+    lifter.write_if_changed(str(shard_path), shard_src)
+    if scache_path is not None:
+        try:
+            scache_path.write_text(f"{devirt_count}\n")
+        except Exception:
+            pass
     return bucket, shard_name, devirt_count
 
 
@@ -2052,8 +2076,15 @@ def main():
         if target_code in joiner.entries and target_code not in HOOKED_PRX_TARGETS:
             direct_stubs[slot_addr] = (target_code, target_toc)
 
+    preamble_hash = hashlib.sha256(shard_preamble.encode()).digest()
+    sh = hashlib.sha256()
+    for slot_addr in sorted(direct_stubs):
+        tc, tt = direct_stubs[slot_addr]
+        sh.update(struct.pack(">III", slot_addr, tc, tt))
+    stubs_hash = sh.digest()
+
     global _FORK_SHARD_CTX
-    _FORK_SHARD_CTX = (joiner, packed, buckets, direct_stubs, shard_preamble, shards_dir, lifter)
+    _FORK_SHARD_CTX = (joiner, packed, buckets, direct_stubs, shard_preamble, shards_dir, cache_dir, preamble_hash, stubs_hash, lifter)
     sorted_buckets = sorted(buckets)
     shard_names = {}
     total_devirt = 0
