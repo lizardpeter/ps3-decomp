@@ -1376,7 +1376,19 @@ def fingerprint(data):
     return value
 
 
+LIFT_CACHE_VERSION = "v1"
 _FORK_LIFT_CTX = None
+_FORK_EMIT_CTX = None
+_FORK_SHARD_CTX = None
+_ADAPT_RE = re.compile(r"/\* missing continuation 0x([0-9A-F]+): halt \*/ return;")
+_FN_REF_RE = re.compile(r'\bfunc_[0-9A-F]{8}\b')
+
+
+def _adapt_code(code):
+    """The runtime's own stops, in place of the lifter's."""
+    if "missing continuation" not in code:
+        return code
+    return _ADAPT_RE.sub(r'vsh_aot_stop(ctx, 0x\1u, "unlifted continuation");', code)
 
 
 def _lift_bucket_worker(item):
@@ -1406,6 +1418,39 @@ def _lift_bucket_worker(item):
             except OSError:
                 pass
     return bucket, res
+
+
+def _emit_def_chunk_worker(chunk_range):
+    lo, hi = chunk_range
+    lifter, functions, by_start, starts, index, JUMP = _FORK_EMIT_CTX
+    out_succ = {}
+    out_pack = {}
+    for idx in range(lo, hi):
+        function = functions[idx]
+        lines = lifter._function_def_lines(function, by_start, starts, index)
+        lines = lines[lines.index("    PPU_MM_SNAP") + 1:len(lines) - 1 - lines[::-1].index("}")]
+        text = _adapt_code("\n".join(lines))
+        out_succ[function.start_addr] = {int(target, 16) for target in JUMP.findall(text)}
+        out_pack[function.start_addr] = zlib.compress(text.encode(), 1)
+    return out_succ, out_pack
+
+
+def _emit_shard_worker(bucket):
+    joiner, packed, buckets, direct_stubs, shard_preamble, shards_dir, lifter = _FORK_SHARD_CTX
+
+    def body_of(start):
+        return zlib.decompress(packed[start]).decode().split("\n")
+
+    body = "\n".join(joiner.function(members, body_of) for members in buckets[bucket]) + "\n"
+    body, devirt_count = devirtualize_prx_stubs(body, direct_stubs)
+    refs = sorted(set(_FN_REF_RE.findall(body)))
+    decls = "\n".join(f"void {r}(ppu_context* ctx);" for r in refs)
+    if "vsh_aot_spin(ctx);" in body:
+        decls += '\nextern "C" void vsh_aot_spin(ppu_context*);'
+    shard_name = f"shard_{bucket:04x}.cpp"
+    shard_src = f"{shard_preamble}\n{decls}\n\n{body}"
+    lifter.write_if_changed(str(shards_dir / shard_name), shard_src)
+    return bucket, shard_name, devirt_count
 
 
 def main():
@@ -1809,7 +1854,7 @@ def main():
         function.__class__ = Packed
 
     cache_dir = None if args.no_cache else (args.output / ".lift_cache")
-    cache_version = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16] if cache_dir else ""
+    cache_version = LIFT_CACHE_VERSION if cache_dir else ""
     if cache_dir is not None:
         cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1916,14 +1961,6 @@ def main():
     if count != 1 or tail != 1:
         raise ValueError("unexpected header from the lifter")
 
-    def adapt(code):
-        """The runtime's own stops, in place of the lifter's."""
-        return re.sub(
-            r"/\* missing continuation 0x([0-9A-F]+): halt \*/ return;",
-            r'vsh_aot_stop(ctx, 0x\1u, "unlifted continuation");',
-            code,
-        )
-
     # The C of all functions is about 2 GB, so it is made one function at a time and kept compressed.
     functions = lifter._emit_functions()
     by_start = {function.start_addr: function for function in functions}
@@ -1936,17 +1973,24 @@ def main():
     for data in [*(data for _, data in vsh.segments), *(data for _, data in image.modules)]:
         addressed |= by_start.keys() & set(struct.unpack(f">{len(data) // 4}I", bytes(data[:len(data) & ~3])))
     successors, packed = {}, {}
-    for function in functions:
-        lines = lifter._function_def_lines(function, by_start, starts, index)
-        lines = lines[lines.index("    PPU_MM_SNAP") + 1:len(lines) - 1 - lines[::-1].index("}")]
-        text = adapt("\n".join(lines))
-        successors[function.start_addr] = {int(target, 16) for target in JUMP.findall(text)}
-        packed[function.start_addr] = zlib.compress(text.encode(), 1)
+    global _FORK_EMIT_CTX
+    _FORK_EMIT_CTX = (lifter, functions, by_start, starts, index, JUMP)
+    chunk_size = 8192
+    chunks = [(i, min(i + chunk_size, len(functions))) for i in range(0, len(functions), chunk_size)]
+    if args.jobs > 1 and len(chunks) > 1 and os.name == "posix":
+        ctx = multiprocessing.get_context("fork")
+        with ctx.Pool(processes=min(args.jobs, len(chunks))) as pool:
+            for out_succ, out_pack in pool.imap_unordered(_emit_def_chunk_worker, chunks):
+                successors.update(out_succ)
+                packed.update(out_pack)
+    else:
+        for ch in chunks:
+            out_succ, out_pack = _emit_def_chunk_worker(ch)
+            successors.update(out_succ)
+            packed.update(out_pack)
+    _FORK_EMIT_CTX = None
     joiner = Joiner({function.start_addr: function.end_addr for function in functions},
                     successors, lifter.call_targets, addressed, tables)
-
-    def body_of(start):
-        return zlib.decompress(packed[start]).decode().split("\n")
 
     buckets = {}
     for members in joiner.groups.values():
@@ -1961,7 +2005,7 @@ def main():
     preamble = preamble.replace('extern "C" uint8_t* vm_base;', "")
     if count != 1 or drains != 1:
         raise ValueError("unexpected preamble from the lifter")
-    preamble = adapt(preamble.replace(
+    preamble = _adapt_code(preamble.replace(
         '#include "ppu_recomp.h"',
         '#include "ppu_recomp.h"\n#include "vsh_aot.h"\n#include "vsh_prx.h"\n'
         'extern "C" [[noreturn]] void vsh_aot_stop(ppu_context*, uint64_t, const char*);\n',
@@ -2004,23 +2048,26 @@ def main():
         if target_code in joiner.entries and target_code not in HOOKED_PRX_TARGETS:
             direct_stubs[slot_addr] = (target_code, target_toc)
 
-    manifest = []
-    fn_ref_re = re.compile(r'\bfunc_[0-9A-F]{8}\b')
+    global _FORK_SHARD_CTX
+    _FORK_SHARD_CTX = (joiner, packed, buckets, direct_stubs, shard_preamble, shards_dir, lifter)
+    sorted_buckets = sorted(buckets)
+    shard_names = {}
     total_devirt = 0
-    for bucket in sorted(buckets):
-        body = "\n".join(joiner.function(members, body_of) for members in buckets[bucket]) + "\n"
-        body, devirt_count = devirtualize_prx_stubs(body, direct_stubs)
-        total_devirt += devirt_count
-        refs = sorted(set(fn_ref_re.findall(body)))
-        decls = "\n".join(f"void {r}(ppu_context* ctx);" for r in refs)
-        if "vsh_aot_spin(ctx);" in body:
-            decls += '\nextern "C" void vsh_aot_spin(ppu_context*);'
-        shard_name = f"shard_{bucket:04x}.cpp"
-        shard_src = f"{shard_preamble}\n{decls}\n\n{body}"
-        lifter.write_if_changed(str(shards_dir / shard_name), shard_src)
-        manifest.append(shard_name)
+    if args.jobs > 1 and len(sorted_buckets) > 1 and os.name == "posix":
+        ctx = multiprocessing.get_context("fork")
+        with ctx.Pool(processes=min(args.jobs, len(sorted_buckets))) as pool:
+            for b, sname, dcount in pool.imap_unordered(_emit_shard_worker, sorted_buckets):
+                shard_names[b] = sname
+                total_devirt += dcount
+    else:
+        for b in sorted_buckets:
+            _, sname, dcount = _emit_shard_worker(b)
+            shard_names[b] = sname
+            total_devirt += dcount
+    _FORK_SHARD_CTX = None
+    manifest = [shard_names[b] for b in sorted_buckets]
     if total_devirt:
-        print(f"Devirtualized {total_devirt} PRX import stubs to direct C++ calls.")
+        print(f"Devirtualized {total_devirt} PRX import stubs to direct C++ calls.", flush=True)
 
     # Every function's address, for calls through pointers, in parts that a compiler can hold.
     parts = {}
