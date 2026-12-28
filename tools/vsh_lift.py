@@ -2,6 +2,9 @@
 """Lift the next retail 4.93 VSH startup functions to native C++."""
 import argparse
 import hashlib
+import multiprocessing
+import os
+import pickle
 from collections import deque
 from pathlib import Path
 import re
@@ -1373,6 +1376,38 @@ def fingerprint(data):
     return value
 
 
+_FORK_LIFT_CTX = None
+
+
+def _lift_bucket_worker(item):
+    bucket, branges, cpath = item
+    CheckedLifter, disassemble_bytes, image, function_entries, spins = _FORK_LIFT_CTX
+    wlifter = CheckedLifter()
+    wlifter.function_entries = function_entries
+    wlifter.spins = spins
+    records = []
+    for start, end in branges:
+        fn = wlifter.lift_function(disassemble_bytes(image.read(start, end - start), start), start, end)
+        _, follows, _ = branch_successors(end - 4, image.u32s(end - 4, 1)[0])
+        ft = end if follows else 0
+        lines = fn.body_lines
+        packed_bytes = zlib.compress("\n".join(lines).encode(), 1) if lines else b""
+        records.append((fn.name, fn.start_addr, fn.end_addr, fn.calls, ft, packed_bytes))
+    res = (records, wlifter.call_targets, wlifter.branch_targets)
+    if cpath is not None:
+        tmp = f"{cpath}.{os.getpid()}.tmp"
+        try:
+            with open(tmp, "wb") as cf:
+                pickle.dump(res, cf, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(tmp, cpath)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return bucket, res
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf", type=Path)
@@ -1383,6 +1418,10 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--expand", type=lambda value: int(value, 0), action="append", default=[],
                         help="include direct control flow of an additional guest entry")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2,
+                        help="number of parallel worker processes for lifting (default: CPU count)")
+    parser.add_argument("--no-cache", action="store_true",
+                        help="disable per-bucket lifted function cache")
     args = parser.parse_args()
     sys.path.insert(0, str((args.sdk / "tools").resolve()))
     from ppu_join import JUMP, Joiner
@@ -1769,8 +1808,76 @@ def main():
         function.packed = zlib.compress("\n".join(lines).encode(), 1) if lines else b""
         function.__class__ = Packed
 
+    cache_dir = None if args.no_cache else (args.output / ".lift_cache")
+    cache_version = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16] if cache_dir else ""
+    if cache_dir is not None:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+
+    range_buckets = {}
     for start, end in ranges:
-        lift(start, end)
+        range_buckets.setdefault(start >> 18, []).append((start, end))
+
+    spins_by_bucket = {}
+    for addr in lifter.spins:
+        spins_by_bucket.setdefault(addr >> 18, []).append(addr)
+
+    global _FORK_LIFT_CTX
+    _FORK_LIFT_CTX = (CheckedLifter, disassemble_bytes, image, lifter.function_entries, lifter.spins)
+
+    cache_hits = 0
+    jobs_todo = []
+    bucket_results = {}
+    for bucket in sorted(range_buckets):
+        branges = range_buckets[bucket]
+        cpath = None
+        if cache_dir is not None:
+            h = hashlib.sha256()
+            h.update(cache_version.encode())
+            h.update(struct.pack(">I", bucket))
+            for s, e in branges:
+                h.update(struct.pack(">II", s, e))
+                h.update(image.read(s, e - s))
+            for sp in sorted(spins_by_bucket.get(bucket, ())):
+                h.update(struct.pack(">I", sp))
+            cpath = cache_dir / f"b_{bucket:04x}_{h.hexdigest()[:16]}.pkl"
+            if cpath.exists():
+                try:
+                    with cpath.open("rb") as cf:
+                        bucket_results[bucket] = pickle.load(cf)
+                    cache_hits += 1
+                    continue
+                except Exception:
+                    pass
+        jobs_todo.append((bucket, branges, str(cpath) if cpath is not None else None))
+
+    if jobs_todo:
+        use_fork = (args.jobs > 1 and len(jobs_todo) > 1 and os.name == "posix")
+        if use_fork:
+            ctx = multiprocessing.get_context("fork")
+            with ctx.Pool(processes=min(args.jobs, len(jobs_todo))) as pool:
+                for bucket, res in pool.imap_unordered(_lift_bucket_worker, jobs_todo):
+                    bucket_results[bucket] = res
+        else:
+            for item in jobs_todo:
+                bucket, res = _lift_bucket_worker(item)
+                bucket_results[bucket] = res
+
+    if cache_dir is not None:
+        print(f"Lift cache: {cache_hits} bucket hits, {len(jobs_todo)} lifted ({args.jobs} jobs).", flush=True)
+
+    for bucket in sorted(range_buckets):
+        records, b_calls, b_branches = bucket_results[bucket]
+        lifter.call_targets |= b_calls
+        lifter.branch_targets |= b_branches
+        for name, start_addr, end_addr, calls, fallthrough_to, packed_bytes in records:
+            fn = Packed.__new__(Packed)
+            fn.name = name
+            fn.start_addr = start_addr
+            fn.end_addr = end_addr
+            fn.calls = calls
+            fn.fallthrough_to = fallthrough_to
+            fn.packed = packed_bytes
+            lifter.functions.append(fn)
     from bisect import bisect_right
     sorted_ranges = sorted(ranges)
     range_starts = [s for s, _ in sorted_ranges]
