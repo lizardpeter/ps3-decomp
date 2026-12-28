@@ -1826,7 +1826,7 @@ def main():
             and any(es <= e and e + 4 <= ee for es, ee in image.executable_sections)
             and branch_successors(e - 4, image.u32s(e - 4, 1)[0])[1]
         })
-        ranges = sorted([*ranges, *discover_blocks(image, ranges, all_cont, 400000, walk_fixed=True)])
+        ranges = sorted([*ranges, *discover_blocks(image, ranges, all_cont, 4000000, walk_fixed=True)])
     else:
         late_boot_entries = set()
         xreg_post_entries = set()
@@ -1866,6 +1866,7 @@ def main():
             return zlib.decompress(self.packed).decode().split("\n") if self.packed else []
 
     successors, packed = {}, {}
+    best_end = {}
     ft_meta = {}
 
     def lift(start, end):
@@ -1878,10 +1879,14 @@ def main():
         succ, packed_bytes = _format_lifted_body(lines, ft, has_ft, _fuse_cr, JUMP)
         function.packed = b""
         function.__class__ = Packed
-        successors[start] = succ
-        packed[start] = packed_bytes
-        if ft:
-            ft_meta[start] = (ft, has_ft)
+        if end > best_end.get(start, -1):
+            best_end[start] = end
+            successors[start] = succ
+            packed[start] = packed_bytes
+            if ft:
+                ft_meta[start] = (ft, has_ft)
+            else:
+                ft_meta.pop(start, None)
 
     cache_dir = None if args.no_cache else (args.output / ".lift_cache")
     cache_version = LIFT_CACHE_VERSION if cache_dir else ""
@@ -1953,10 +1958,14 @@ def main():
             fn.fallthrough_to = ft
             fn.packed = b""
             lifter.functions.append(fn)
-            successors[start_addr] = succ
-            packed[start_addr] = packed_bytes
-            if ft:
-                ft_meta[start_addr] = (ft, has_ft)
+            if end_addr > best_end.get(start_addr, -1):
+                best_end[start_addr] = end_addr
+                successors[start_addr] = succ
+                packed[start_addr] = packed_bytes
+                if ft:
+                    ft_meta[start_addr] = (ft, has_ft)
+                else:
+                    ft_meta.pop(start_addr, None)
     from bisect import bisect_right
     sorted_ranges = sorted(ranges)
     range_starts = [s for s, _ in sorted_ranges]
