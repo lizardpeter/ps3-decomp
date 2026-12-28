@@ -1376,9 +1376,8 @@ def fingerprint(data):
     return value
 
 
-LIFT_CACHE_VERSION = "v1"
+LIFT_CACHE_VERSION = "v2"
 _FORK_LIFT_CTX = None
-_FORK_EMIT_CTX = None
 _FORK_SHARD_CTX = None
 _ADAPT_RE = re.compile(r"/\* missing continuation 0x([0-9A-F]+): halt \*/ return;")
 _FN_REF_RE = re.compile(r'\bfunc_[0-9A-F]{8}\b')
@@ -1391,9 +1390,21 @@ def _adapt_code(code):
     return _ADAPT_RE.sub(r'vsh_aot_stop(ctx, 0x\1u, "unlifted continuation");', code)
 
 
+def _format_lifted_body(lines, ft, has_ft_target, fuse_cr, jump_re):
+    out = [f"    {bline}" if not bline.endswith(":") else bline for bline in fuse_cr(lines)]
+    if ft:
+        if has_ft_target:
+            out.append(f"        {{ g_trampoline_fn = (void(*)(void*))func_{ft:08X}; return; }}")
+        else:
+            out.append(f'        vsh_aot_stop(ctx, 0x{ft:08X}u, "unlifted continuation");')
+    text = _adapt_code("\n".join(out))
+    succ = {int(target, 16) for target in jump_re.findall(text)}
+    return succ, zlib.compress(text.encode(), 1)
+
+
 def _lift_bucket_worker(item):
     bucket, branges, cpath = item
-    CheckedLifter, disassemble_bytes, image, function_entries, spins = _FORK_LIFT_CTX
+    CheckedLifter, disassemble_bytes, fuse_cr, jump_re, image, function_entries, spins = _FORK_LIFT_CTX
     wlifter = CheckedLifter()
     wlifter.function_entries = function_entries
     wlifter.spins = spins
@@ -1402,9 +1413,9 @@ def _lift_bucket_worker(item):
         fn = wlifter.lift_function(disassemble_bytes(image.read(start, end - start), start), start, end)
         _, follows, _ = branch_successors(end - 4, image.u32s(end - 4, 1)[0])
         ft = end if follows else 0
-        lines = fn.body_lines
-        packed_bytes = zlib.compress("\n".join(lines).encode(), 1) if lines else b""
-        records.append((fn.name, fn.start_addr, fn.end_addr, fn.calls, ft, packed_bytes))
+        has_ft = bool(ft and ft in function_entries)
+        succ, packed_bytes = _format_lifted_body(fn.body_lines, ft, has_ft, fuse_cr, jump_re)
+        records.append((fn.name, fn.start_addr, fn.end_addr, ft, has_ft, succ, packed_bytes))
     res = (records, wlifter.call_targets, wlifter.branch_targets)
     if cpath is not None:
         tmp = f"{cpath}.{os.getpid()}.tmp"
@@ -1418,21 +1429,6 @@ def _lift_bucket_worker(item):
             except OSError:
                 pass
     return bucket, res
-
-
-def _emit_def_chunk_worker(chunk_range):
-    lo, hi = chunk_range
-    lifter, functions, by_start, starts, index, JUMP = _FORK_EMIT_CTX
-    out_succ = {}
-    out_pack = {}
-    for idx in range(lo, hi):
-        function = functions[idx]
-        lines = lifter._function_def_lines(function, by_start, starts, index)
-        lines = lines[lines.index("    PPU_MM_SNAP") + 1:len(lines) - 1 - lines[::-1].index("}")]
-        text = _adapt_code("\n".join(lines))
-        out_succ[function.start_addr] = {int(target, 16) for target in JUMP.findall(text)}
-        out_pack[function.start_addr] = zlib.compress(text.encode(), 1)
-    return out_succ, out_pack
 
 
 def _emit_shard_worker(bucket):
@@ -1470,7 +1466,7 @@ def main():
     args = parser.parse_args()
     sys.path.insert(0, str((args.sdk / "tools").resolve()))
     from ppu_join import JUMP, Joiner
-    from ppu_lifter import LiftedFunction, PPULifter, disassemble_bytes
+    from ppu_lifter import LiftedFunction, PPULifter, _fuse_cr, disassemble_bytes
 
     class CheckedLifter(PPULifter):
         def _translate(self, insn, func):
@@ -1845,13 +1841,23 @@ def main():
         def body_lines(self):
             return zlib.decompress(self.packed).decode().split("\n") if self.packed else []
 
+    successors, packed = {}, {}
+    ft_meta = {}
+
     def lift(start, end):
         function = lifter.lift_function(disassemble_bytes(image.read(start, end - start), start), start, end)
         _, follows, _ = branch_successors(end - 4, image.u32s(end - 4, 1)[0])
-        function.fallthrough_to = end if follows else 0
+        ft = end if follows else 0
+        function.fallthrough_to = ft
         lines = vars(function).pop("body_lines")
-        function.packed = zlib.compress("\n".join(lines).encode(), 1) if lines else b""
+        has_ft = bool(ft and ft in lifter.function_entries)
+        succ, packed_bytes = _format_lifted_body(lines, ft, has_ft, _fuse_cr, JUMP)
+        function.packed = b""
         function.__class__ = Packed
+        successors[start] = succ
+        packed[start] = packed_bytes
+        if ft:
+            ft_meta[start] = (ft, has_ft)
 
     cache_dir = None if args.no_cache else (args.output / ".lift_cache")
     cache_version = LIFT_CACHE_VERSION if cache_dir else ""
@@ -1867,7 +1873,7 @@ def main():
         spins_by_bucket.setdefault(addr >> 18, []).append(addr)
 
     global _FORK_LIFT_CTX
-    _FORK_LIFT_CTX = (CheckedLifter, disassemble_bytes, image, lifter.function_entries, lifter.spins)
+    _FORK_LIFT_CTX = (CheckedLifter, disassemble_bytes, _fuse_cr, JUMP, image, lifter.function_entries, lifter.spins)
 
     cache_hits = 0
     jobs_todo = []
@@ -1914,15 +1920,19 @@ def main():
         records, b_calls, b_branches = bucket_results[bucket]
         lifter.call_targets |= b_calls
         lifter.branch_targets |= b_branches
-        for name, start_addr, end_addr, calls, fallthrough_to, packed_bytes in records:
+        for name, start_addr, end_addr, ft, has_ft, succ, packed_bytes in records:
             fn = Packed.__new__(Packed)
             fn.name = name
             fn.start_addr = start_addr
             fn.end_addr = end_addr
-            fn.calls = calls
-            fn.fallthrough_to = fallthrough_to
-            fn.packed = packed_bytes
+            fn.calls = []
+            fn.fallthrough_to = ft
+            fn.packed = b""
             lifter.functions.append(fn)
+            successors[start_addr] = succ
+            packed[start_addr] = packed_bytes
+            if ft:
+                ft_meta[start_addr] = (ft, has_ft)
     from bisect import bisect_right
     sorted_ranges = sorted(ranges)
     range_starts = [s for s, _ in sorted_ranges]
@@ -1964,31 +1974,25 @@ def main():
     # The C of all functions is about 2 GB, so it is made one function at a time and kept compressed.
     functions = lifter._emit_functions()
     by_start = {function.start_addr: function for function in functions}
-    starts = sorted(by_start)
-    index = {address: i for i, address in enumerate(starts)}
+    # Reconcile any rare fallthrough whose target was added during the continuation loop.
+    for start_addr, (ft, had_ft) in ft_meta.items():
+        now_ft = ft in by_start
+        if now_ft != had_ft and start_addr in packed:
+            text = zlib.decompress(packed[start_addr]).decode()
+            old_line = (f"        {{ g_trampoline_fn = (void(*)(void*))func_{ft:08X}; return; }}"
+                        if had_ft else f'        vsh_aot_stop(ctx, 0x{ft:08X}u, "unlifted continuation");')
+            new_line = (f"        {{ g_trampoline_fn = (void(*)(void*))func_{ft:08X}; return; }}"
+                        if now_ft else f'        vsh_aot_stop(ctx, 0x{ft:08X}u, "unlifted continuation");')
+            if text.endswith(old_line):
+                text = text[:-len(old_line)] + new_line
+                successors[start_addr] = {int(target, 16) for target in JUMP.findall(text)}
+                packed[start_addr] = zlib.compress(text.encode(), 1)
     tables = {function.end_addr - 4: jtable_targets(image, function.end_addr - 4) for function in functions
               if image.u32s(function.end_addr - 4, 1)[0] == 0x4e800420}
     # Any word that is the address of a block may be a pointer to code.
     addressed = refs_from_host | lifter.call_targets
     for data in [*(data for _, data in vsh.segments), *(data for _, data in image.modules)]:
         addressed |= by_start.keys() & set(struct.unpack(f">{len(data) // 4}I", bytes(data[:len(data) & ~3])))
-    successors, packed = {}, {}
-    global _FORK_EMIT_CTX
-    _FORK_EMIT_CTX = (lifter, functions, by_start, starts, index, JUMP)
-    chunk_size = 8192
-    chunks = [(i, min(i + chunk_size, len(functions))) for i in range(0, len(functions), chunk_size)]
-    if args.jobs > 1 and len(chunks) > 1 and os.name == "posix":
-        ctx = multiprocessing.get_context("fork")
-        with ctx.Pool(processes=min(args.jobs, len(chunks))) as pool:
-            for out_succ, out_pack in pool.imap_unordered(_emit_def_chunk_worker, chunks):
-                successors.update(out_succ)
-                packed.update(out_pack)
-    else:
-        for ch in chunks:
-            out_succ, out_pack = _emit_def_chunk_worker(ch)
-            successors.update(out_succ)
-            packed.update(out_pack)
-    _FORK_EMIT_CTX = None
     joiner = Joiner({function.start_addr: function.end_addr for function in functions},
                     successors, lifter.call_targets, addressed, tables)
 
