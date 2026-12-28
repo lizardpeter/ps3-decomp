@@ -5,6 +5,7 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -113,7 +114,15 @@ private:
     bool put_address(uint64_t to, uint64_t size_at, uint32_t address, uint16_t port);
 
     void run();
+    void run_dns();
     void wake();
+
+    struct DnsQuery {
+        std::string name;
+        uint16_t local_port;
+        std::vector<uint8_t> query_prefix;
+        uint8_t rd_flag;
+    };
 
     guest_image *memory_;
     std::function<void(uint32_t, const Event &)> deliver_;
@@ -125,12 +134,16 @@ private:
     std::map<uint32_t, Context> contexts_;   /* by thread */
     uint16_t next_port_ = 49152;
     uint32_t next_id_ = 1;
-    bool log_{}, changed_{};
+    bool log_{}, changed_{}, internet_{};
 
     std::string service_host_ = "127.0.0.1";
     uint16_t service_offset_ = 20000;
     std::mutex mutex_; /* for the sockets' host side */
     std::thread thread_;
+    std::mutex dns_mutex_;
+    std::condition_variable dns_cv_;
+    std::deque<DnsQuery> dns_queue_;
+    std::thread dns_thread_;
     std::atomic<bool> quit_{};
     intptr_t wake_receive_ = -1, wake_send_ = -1;
 };

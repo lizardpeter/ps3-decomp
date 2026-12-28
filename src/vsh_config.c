@@ -73,6 +73,7 @@ void vsh_config_init(struct vsh_config *cfg)
     cfg->vsync = -1;
     cfg->show_fps = -1;
     cfg->parallel_ppu = -1;
+    cfg->internet = -1;
 }
 
 bool vsh_config_load(struct vsh_config *cfg, const char *path)
@@ -158,6 +159,10 @@ bool vsh_config_load(struct vsh_config *cfg, const char *path)
             int b = parse_bool_value(val);
             if (b >= 0)
                 cfg->parallel_ppu = b ? 0 : 1;
+        } else if (!strcmp(key, "internet")) {
+            int b = parse_bool_value(val);
+            if (b >= 0)
+                cfg->internet = b;
         }
     }
 
@@ -198,7 +203,10 @@ bool vsh_config_save(const struct vsh_config *cfg, const char *path)
             "\n"
             "[performance]\n"
             "show_fps = %s\n"
-            "parallel_ppu = %s\n",
+            "parallel_ppu = %s\n"
+            "\n"
+            "[network]\n"
+            "internet = %s\n",
             cfg->vsh_path,
             cfg->dev_flash,
             cfg->dev_flash2,
@@ -215,7 +223,8 @@ bool vsh_config_save(const struct vsh_config *cfg, const char *path)
             cfg->display[0] ? cfg->display : "",
             cfg->renderer[0] ? cfg->renderer : "",
             cfg->show_fps == 1 ? "true" : "false",
-            cfg->parallel_ppu == 0 ? "false" : "true");
+            cfg->parallel_ppu == 0 ? "false" : "true",
+            cfg->internet == 1 ? "true" : "false");
 
     fclose(fp);
     return true;

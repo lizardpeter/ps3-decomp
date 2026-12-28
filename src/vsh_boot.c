@@ -614,6 +614,7 @@ static void print_usage(FILE *out, const char *prog)
             "  --renderer <MODE>         vulkan or software\n"
             "  --show-fps                Log FPS and per-thread CPU usage every 2s\n"
             "  --single-ppu              Disable multi-core parallel PPU execution\n"
+            "  --internet / --no-internet Enable/disable direct host internet access (for Internet Browser)\n"
             "  -h, --help                Show this help\n"
             "\n"
             "Window hotkeys: F2=Cycle FPS/Hz  F3=VSync  F4=FPS Title  F5=Aspect  F6=Save INI  F11=Fullscreen\n",
@@ -694,6 +695,10 @@ int main(int argc, char **argv)
             set_host_env_default("PS3_VSH_PARALLEL_PPU", "0");
         else if (cfg->parallel_ppu == 1)
             set_host_env_default("PS3_VSH_PARALLEL_PPU", "1");
+        if (cfg->internet == 1)
+            set_host_env_default("PS3_VSH_INTERNET", "1");
+        else if (cfg->internet == 0)
+            set_host_env_default("PS3_VSH_INTERNET", "0");
     }
 
     /* Pass 2: apply CLI arguments (CLI always overrides INI and env vars). */
@@ -724,6 +729,12 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--single-ppu")) {
             cfg->parallel_ppu = 0;
             set_host_env("PS3_VSH_PARALLEL_PPU", "0");
+        } else if (!strcmp(argv[i], "--internet")) {
+            cfg->internet = 1;
+            set_host_env("PS3_VSH_INTERNET", "1");
+        } else if (!strcmp(argv[i], "--no-internet")) {
+            cfg->internet = 0;
+            set_host_env("PS3_VSH_INTERNET", "0");
         } else if (argv[i][0] != '-' && !vsh_path) {
             vsh_path = argv[i];
             copy_cfg_field(cfg->vsh_path, sizeof(cfg->vsh_path), vsh_path);

@@ -122,6 +122,8 @@ constexpr uint8_t hardware_address[6] = {0x02, 0x50, 0x53, 0x33, 0x00, 0x01}; /*
 VshNet::VshNet(guest_image *memory, std::function<void(uint32_t, const Event &)> deliver, std::function<void()> activity)
     : memory_(memory), deliver_(std::move(deliver)), activity_(std::move(activity)), log_(std::getenv("PS3_VSH_NET_LOG") != nullptr)
 {
+    if (const char *inet = std::getenv("PS3_VSH_INTERNET"); inet && inet[0] && inet[0] != '0')
+        internet_ = true;
 #ifdef _WIN32
     WSADATA data;
     WSAStartup(MAKEWORD(2, 2), &data);
@@ -134,6 +136,8 @@ VshNet::VshNet(guest_image *memory, std::function<void(uint32_t, const Event &)>
             service_host_.resize(colon);
         }
     }
+    if (internet_)
+        std::puts("[NET] Direct host internet access enabled (PlayStation domains still route to local PSN service)");
     interfaces_["eth0"].flags = interface_broadcast | interface_multicast;
     interfaces_["lo0"].flags = interface_loopback;
     interfaces_["lo0"].mtu = 16384;
@@ -150,12 +154,20 @@ VshNet::VshNet(guest_image *memory, std::function<void(uint32_t, const Event &)>
     host_nonblocking(wake_receive_);
     host_nonblocking(wake_send_);
     thread_ = std::thread([this] { run(); });
+    if (internet_)
+        dns_thread_ = std::thread([this] { run_dns(); });
 }
 
 VshNet::~VshNet()
 {
     quit_ = true;
     wake();
+    {
+        const std::lock_guard lock(dns_mutex_);
+    }
+    dns_cv_.notify_all();
+    if (dns_thread_.joinable())
+        dns_thread_.join();
     thread_.join();
     for (auto &[id, socket] : sockets_)
         close(*socket);
@@ -477,14 +489,17 @@ int64_t VshNet::connect(Socket &socket, uint32_t address, uint16_t port)
         return 0;
     if (log_)
         std::printf("[NET] connect to %s:%u\n", dotted(address).c_str(), port);
-    if (!interfaces_["eth0"].address || address != service)
+    const bool to_service = (address == service);
+    const bool to_internet = internet_ && !to_service && address != router && address != console && address != 0;
+    if (!interfaces_["eth0"].address || (!to_service && !to_internet))
         return fail(address == router ? error_refused : error_unreachable);
     const auto host = ::socket(AF_INET, SOCK_STREAM, 0);
     socket.host = static_cast<intptr_t>(host);
     host_nonblocking(socket.host);
     const int on = 1;
     ::setsockopt(host, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&on), sizeof on);
-    const sockaddr_in to = host_address(service_host_, port + service_offset_);
+    const sockaddr_in to = to_service ? host_address(service_host_, port + service_offset_)
+                                      : host_address(dotted(address), port);
     if (::connect(host, reinterpret_cast<const sockaddr *>(&to), sizeof to) && !host_would_block(host_error())) {
         close(socket);
         return fail(error_refused);
@@ -579,14 +594,15 @@ void VshNet::datagram(Socket &socket, uint32_t address, uint16_t port, const std
         dhcp(data);
     } else if (port == 53 && address == router) {
         dns(socket, data);
-    } else if (address == service) {
+    } else if (address == service || (internet_ && address != router && address != console && address != 0xffffffff && address != 0 && (address & 0xf0000000u) != 0xe0000000u)) {
         if (socket.host == -1) {
             socket.host = static_cast<intptr_t>(::socket(AF_INET, SOCK_DGRAM, 0));
             host_nonblocking(socket.host);
             const sockaddr_in any = host_address("0.0.0.0", 0);
             ::bind(static_cast<HostSocket>(socket.host), reinterpret_cast<const sockaddr *>(&any), sizeof any);
         }
-        const sockaddr_in to = host_address(service_host_, port + service_offset_);
+        const sockaddr_in to = (address == service) ? host_address(service_host_, port + service_offset_)
+                                                    : host_address(dotted(address), port);
         ::sendto(static_cast<HostSocket>(socket.host), reinterpret_cast<const char *>(data.data()), static_cast<int>(data.size()), send_flags,
                  reinterpret_cast<const sockaddr *>(&to), sizeof to);
         wake();
@@ -660,6 +676,21 @@ void VshNet::dns(Socket &socket, const std::vector<uint8_t> &data)
         return;
     const uint16_t type = get16(&data[at + 1]);
     const bool known = service_name(name);
+    if (!known && internet_ && type == 1) {
+        if (log_)
+            std::printf("[NET] DNS %s (type %u): resolving via host\n", name.c_str(), type);
+        DnsQuery q;
+        q.name = std::move(name);
+        q.local_port = socket.local_port;
+        q.query_prefix.assign(data.begin(), data.begin() + static_cast<std::ptrdiff_t>(at + 5));
+        q.rd_flag = static_cast<uint8_t>(data[2] & 1);
+        {
+            const std::lock_guard lock(dns_mutex_);
+            dns_queue_.push_back(std::move(q));
+        }
+        dns_cv_.notify_one();
+        return;
+    }
     if (log_)
         std::printf("[NET] DNS %s (type %u): %s\n", name.c_str(), type, known ? "the service" : "no such name");
     std::vector<uint8_t> reply(data.begin(), data.begin() + static_cast<std::ptrdiff_t>(at + 5));
@@ -1087,9 +1118,14 @@ void VshNet::run()
                     socklen_t size = sizeof from;
                     const auto count = ::recvfrom(host, reinterpret_cast<char *>(buffer.data()), static_cast<int>(buffer.size()), 0,
                                                   reinterpret_cast<sockaddr *>(&from), &size);
-                    if (count > 0)
-                        socket.packets.push_back({service, static_cast<uint16_t>(ntohs(from.sin_port) - service_offset_),
-                                                  {buffer.begin(), buffer.begin() + count}});
+                    if (count > 0) {
+                        const bool from_service = (!internet_ || socket.remote == service);
+                        const uint32_t src_addr = from_service ? service : ntohl(from.sin_addr.s_addr);
+                        const uint16_t src_port = from_service
+                            ? static_cast<uint16_t>(ntohs(from.sin_port) - service_offset_)
+                            : ntohs(from.sin_port);
+                        socket.packets.push_back({src_addr, src_port, {buffer.begin(), buffer.begin() + count}});
+                    }
                     continue;
                 }
                 if (socket.connecting) {
@@ -1100,8 +1136,13 @@ void VshNet::run()
                     socket.connected = !error;
                     if (error) {
                         socket.error = error_refused;
-                        std::printf("[NET] no service at %s:%u for port %u\n", service_host_.c_str(), service_offset_ + socket.remote_port,
-                                    socket.remote_port);
+                        if (socket.remote == service) {
+                            std::printf("[NET] no service at %s:%u for port %u\n", service_host_.c_str(),
+                                        service_offset_ + socket.remote_port, socket.remote_port);
+                        } else if (log_) {
+                            std::printf("[NET] connect failed to %s:%u (errno %d)\n",
+                                        dotted(socket.remote).c_str(), socket.remote_port, error);
+                        }
                         close(socket);
                         continue;
                     }
@@ -1126,5 +1167,64 @@ void VshNet::run()
         }
         if (changed)
             activity_();
+    }
+}
+
+void VshNet::run_dns()
+{
+    processor_use::name("network_dns");
+    while (!quit_) {
+        DnsQuery query;
+        {
+            std::unique_lock lock(dns_mutex_);
+            dns_cv_.wait(lock, [this] { return quit_ || !dns_queue_.empty(); });
+            if (quit_)
+                break;
+            query = std::move(dns_queue_.front());
+            dns_queue_.pop_front();
+        }
+        std::vector<uint32_t> addrs;
+        addrinfo hints{};
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        addrinfo *res = nullptr;
+        if (::getaddrinfo(query.name.c_str(), nullptr, &hints, &res) == 0 && res) {
+            for (addrinfo *p = res; p && addrs.size() < 4; p = p->ai_next) {
+                if (p->ai_family == AF_INET && p->ai_addr) {
+                    const auto *sin = reinterpret_cast<const sockaddr_in *>(p->ai_addr);
+                    const uint32_t ip = ntohl(sin->sin_addr.s_addr);
+                    if (ip && std::find(addrs.begin(), addrs.end(), ip) == addrs.end())
+                        addrs.push_back(ip);
+                }
+            }
+            ::freeaddrinfo(res);
+        }
+        if (log_) {
+            if (!addrs.empty())
+                std::printf("[NET] DNS %s -> %s (%zu A record%s)\n", query.name.c_str(),
+                            dotted(addrs[0]).c_str(), addrs.size(), addrs.size() == 1 ? "" : "s");
+            else
+                std::printf("[NET] DNS %s -> NXDOMAIN\n", query.name.c_str());
+        }
+        std::vector<uint8_t> reply = std::move(query.query_prefix);
+        reply[2] = static_cast<uint8_t>(0x84 | query.rd_flag);
+        reply[3] = static_cast<uint8_t>(0x80 | (addrs.empty() ? 3 : 0));
+        std::fill(reply.begin() + 6, reply.begin() + 12, uint8_t{0});
+        reply[7] = static_cast<uint8_t>(addrs.size());
+        for (uint32_t ip : addrs) {
+            put16(reply, 0xc00c);
+            put16(reply, 1);
+            put16(reply, 1);
+            put32(reply, 300);
+            put16(reply, 4);
+            put32(reply, ip);
+        }
+        {
+            const std::lock_guard lock(mutex_);
+            if (quit_)
+                break;
+            receive_from(router, 53, query.local_port, std::move(reply));
+        }
+        activity_();
     }
 }

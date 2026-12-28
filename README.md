@@ -155,6 +155,7 @@ CLI display & performance flags (`--help` lists all options):
 - `--fps <Hz|auto|uncapped>` (alias `--refresh`) — set target FPS / refresh rate (e.g. `60`, `120`, `144`, `240`, `30`, `auto`, or `uncapped`).
 - `--vsync` / `--no-vsync` — enable or disable VSync (Vulkan + SDL).
 - `--display <1080p|1080i|720p|480p>`, `--renderer <vulkan|software>`, `--show-fps`, `--single-ppu`.
+- `--internet` / `--no-internet` (`PS3_VSH_INTERNET=1` or `[network] internet = true` in `ps3-vsh.ini`) — enable direct host DNS + TCP/UDP internet access for the XMB Internet Browser (`webbrowser_plugin` / `webrender_plugin` / `silk_*` PRXs). PlayStation domains still route to the local `services/psn` service.
 - `--config <FILE>`, `--save-config`, `--no-config` — load/save persistent settings in `ps3-vsh.ini` (auto-loaded from the current directory if present; once `vsh` and mounts are saved, you can launch with `./work/vsh-aot/ps3-vsh-boot` and zero arguments).
 
 Live window hotkeys (no restart needed):

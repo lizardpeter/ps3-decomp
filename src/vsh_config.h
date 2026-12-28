@@ -32,6 +32,9 @@ struct vsh_config {
     /* [performance] (-1 = unset, 0 = false, 1 = true) */
     int show_fps;
     int parallel_ppu;
+
+    /* [network] (-1 = unset, 0 = false, 1 = true) */
+    int internet;
 };
 
 /* Returns the process-wide active configuration instance. */
