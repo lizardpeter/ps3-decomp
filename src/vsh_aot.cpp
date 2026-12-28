@@ -130,7 +130,7 @@ struct Dispatch {
 };
 
 uint64_t rsx_put; /* where the FIFO's put pointer is, or 0 */
-bool g_parallel_ppu = false;
+bool g_parallel_ppu = true;
 thread_local Dispatch *active;
 thread_local PpuRunner *current;
 thread_local std::unique_lock<std::mutex> *execution_lock;
@@ -2081,7 +2081,7 @@ extern "C" bool vsh_aot_run(boot_thread *thread, guest_image *image, lv2_boot *l
     want_precise_timers();
     init_fn_hash();
     if (const char *par = std::getenv("PS3_VSH_PARALLEL_PPU"))
-        g_parallel_ppu = par[0] == '1';
+        g_parallel_ppu = par[0] != '0';
     if (!image->space) {
         std::fputs("This needs 4 GB of free address space\n", stderr);
         return false;
