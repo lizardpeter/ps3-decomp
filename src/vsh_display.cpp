@@ -30,10 +30,31 @@ VshDisplay::~VshDisplay()
 bool VshDisplay::create_window(uint32_t flags)
 {
 #ifdef PS3_VSH_SDL2
-    const int win_w = tex_w_ <= 720 ? static_cast<int>(tex_w_ * 2) : 1280;
-    const int win_h = tex_h_ <= 480 ? static_cast<int>(tex_h_ * 2) : 720;
+    int win_w = tex_w_ <= 720 ? static_cast<int>(tex_w_ * 2) : 1280;
+    int win_h = tex_h_ <= 480 ? static_cast<int>(tex_h_ * 2) : 720;
+    if (const char *sz = std::getenv("PS3_VSH_WINDOW_SIZE"); sz && sz[0]) {
+        if (std::strcmp(sz, "1080p") == 0) {
+            win_w = 1920; win_h = 1080;
+        } else if (std::strcmp(sz, "1440p") == 0 || std::strcmp(sz, "2k") == 0) {
+            win_w = 2560; win_h = 1440;
+        } else if (std::strcmp(sz, "4k") == 0 || std::strcmp(sz, "2160p") == 0) {
+            win_w = 3840; win_h = 2160;
+        } else if (std::strcmp(sz, "ultrawide") == 0 || std::strcmp(sz, "uw1440p") == 0) {
+            win_w = 3440; win_h = 1440;
+        } else {
+            int pw = 0, ph = 0;
+            if (std::sscanf(sz, "%dx%d", &pw, &ph) == 2 && pw >= 320 && ph >= 240 && pw <= 7680 && ph <= 4320) {
+                win_w = pw; win_h = ph;
+            }
+        }
+    }
+    uint32_t win_flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | flags;
+    if (const char *fs = std::getenv("PS3_VSH_FULLSCREEN"); fs && fs[0] == '1') {
+        win_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+        fullscreen_ = true;
+    }
     window_ = SDL_CreateWindow("PlayStation 3 4.93 XMB (ps3-vsh-boot)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                               win_w, win_h, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | flags);
+                               win_w, win_h, win_flags);
     return window_ != nullptr;
 #else
     (void)flags;
@@ -149,6 +170,19 @@ bool VshDisplay::take_toggle_vsync()
     return v;
 }
 
+bool VshDisplay::take_cycle_aspect()
+{
+    const bool v = cycle_aspect_pending_;
+    cycle_aspect_pending_ = false;
+    return v;
+}
+
+const char *VshDisplay::aspect_name() const
+{
+    static constexpr const char *names[3] = {"Fit 16:9", "Fill", "Stretch"};
+    return names[aspect_mode_ >= 0 && aspect_mode_ < 3 ? aspect_mode_ : 0];
+}
+
 double VshDisplay::refresh_rate() const
 {
 #ifdef PS3_VSH_SDL2
@@ -173,6 +207,13 @@ bool VshDisplay::init(uint32_t width, uint32_t height, bool vulkan)
     if (const char *r = std::getenv("PS3_VSH_REFRESH");
         r && (std::strcmp(r, "0") == 0 || std::strcmp(r, "uncapped") == 0 || std::strcmp(r, "unlimited") == 0))
         vsync_ = false;
+    aspect_mode_ = 0;
+    if (const char *a = std::getenv("PS3_VSH_ASPECT"); a && a[0]) {
+        if (std::strcmp(a, "fill") == 0)
+            aspect_mode_ = 1;
+        else if (std::strcmp(a, "stretch") == 0)
+            aspect_mode_ = 2;
+    }
     const char *env = std::getenv("PS3_VSH_WINDOW");
     if (!env || env[0] == '\0' || env[0] == '0')
         return false;
@@ -199,8 +240,11 @@ bool VshDisplay::init(uint32_t width, uint32_t height, bool vulkan)
     }
     controller_ = pad;
     active_ = true;
-    std::printf("[DISPLAY] Live SDL2 window open (%ux%u, F2=Cycle FPS/Hz, F3=VSync, F4=FPS Title, F11=Fullscreen)\n",
-                width, height);
+    int win_w = static_cast<int>(width), win_h = static_cast<int>(height);
+    if (window_)
+        SDL_GetWindowSize(static_cast<SDL_Window *>(window_), &win_w, &win_h);
+    std::printf("[DISPLAY] Live SDL2 window open (%dx%d%s, aspect=%s, vsync=%s, F2=Cycle FPS/Hz, F3=VSync, F4=FPS Title, F5=Aspect, F11=Fullscreen)\n",
+                win_w, win_h, fullscreen_ ? " fullscreen" : "", aspect_name(), vsync_ ? "on" : "off");
     std::fflush(stdout);
     return true;
 #else
@@ -230,11 +274,32 @@ void VshDisplay::present(const uint32_t *argb, uint32_t width, uint32_t height)
         texture_ = tex;
         tex_w_ = width;
         tex_h_ = height;
-        SDL_RenderSetLogicalSize(ren, static_cast<int>(width), static_cast<int>(height));
     }
     SDL_UpdateTexture(tex, nullptr, argb, static_cast<int>(width * sizeof(uint32_t)));
+    int out_w = 0, out_h = 0;
+    SDL_GetRendererOutputSize(ren, &out_w, &out_h);
+    SDL_Rect src{0, 0, static_cast<int>(width), static_cast<int>(height)};
+    SDL_Rect dst{0, 0, out_w, out_h};
+    if (out_w > 0 && out_h > 0) {
+        if (aspect_mode_ == 0) { /* Fit 16:9 */
+            const int wide = out_w < out_h * 16 / 9 ? out_w : out_h * 16 / 9;
+            const int tall = out_h < out_w * 9 / 16 ? out_h : out_w * 9 / 16;
+            dst = {(out_w - wide) / 2, (out_h - tall) / 2, wide, tall};
+        } else if (aspect_mode_ == 1) { /* Fill */
+            if (static_cast<int64_t>(out_w) * 9 > static_cast<int64_t>(out_h) * 16) {
+                const int crop_h = static_cast<int>(static_cast<int64_t>(height) * out_h * 16 / (static_cast<int64_t>(out_w) * 9));
+                src.h = crop_h > 0 ? crop_h : 1;
+                src.y = (static_cast<int>(height) - src.h) / 2;
+            } else if (static_cast<int64_t>(out_w) * 9 < static_cast<int64_t>(out_h) * 16) {
+                const int crop_w = static_cast<int>(static_cast<int64_t>(width) * out_w * 9 / (static_cast<int64_t>(out_h) * 16));
+                src.w = crop_w > 0 ? crop_w : 1;
+                src.x = (static_cast<int>(width) - src.w) / 2;
+            }
+        }
+    }
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
     SDL_RenderClear(ren);
-    SDL_RenderCopy(ren, tex, nullptr, nullptr);
+    SDL_RenderCopy(ren, tex, &src, &dst);
     SDL_RenderPresent(ren);
 #else
     (void)argb;
@@ -265,6 +330,11 @@ bool VshDisplay::poll_input(uint16_t &btn0, uint16_t &btn2, uint16_t &btn3)
                 show_fps_title_ = !show_fps_title_;
                 if (!show_fps_title_)
                     set_title("PlayStation 3 4.93 XMB (ps3-vsh-boot)");
+            } else if (ev.key.keysym.scancode == SDL_SCANCODE_F5) {
+                aspect_mode_ = (aspect_mode_ + 1) % 3;
+                cycle_aspect_pending_ = true;
+                std::printf("[DISPLAY] Aspect mode: %s\n", aspect_name());
+                std::fflush(stdout);
             } else if (ev.key.keysym.scancode == SDL_SCANCODE_F11 && window_) {
                 fullscreen_ = !fullscreen_;
                 SDL_SetWindowFullscreen(static_cast<SDL_Window *>(window_),

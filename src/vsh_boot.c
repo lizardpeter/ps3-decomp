@@ -576,15 +576,18 @@ static void print_usage(FILE *out, const char *prog)
             "\n"
             "Display & performance:\n"
             "  --window                  Open interactive SDL2 window\n"
+            "  --size <WxH|1440p|4k|...> Window size (e.g. 1920x1080, 2560x1440, 3840x2160, ultrawide)\n"
+            "  --fullscreen              Start in borderless fullscreen\n"
+            "  --aspect <fit|fill|stretch> Aspect scaling mode for ultrawide/16:10/4:3 displays\n"
             "  --fps <Hz|auto|uncapped>  Set target FPS / refresh rate (alias: --refresh)\n"
             "  --vsync / --no-vsync      Enable or disable VSync (Vulkan + SDL)\n"
-            "  --display <MODE>          1080p, 1080i, 720p, or 480p\n"
+            "  --display <MODE>          Guest output mode: 1080p, 1080i, 720p, or 480p\n"
             "  --renderer <MODE>         vulkan or software\n"
             "  --show-fps                Log FPS and per-thread CPU usage every 2s\n"
             "  --single-ppu              Disable multi-core parallel PPU execution\n"
             "  -h, --help                Show this help\n"
             "\n"
-            "Window hotkeys: F2=Cycle FPS/Hz  F3=Toggle VSync  F4=FPS Title  F11=Fullscreen\n",
+            "Window hotkeys: F2=Cycle FPS/Hz  F3=VSync  F4=FPS Title  F5=Aspect  F11=Fullscreen\n",
             prog);
 }
 #endif
@@ -609,6 +612,9 @@ int main(int argc, char **argv)
             return 0;
         } else if (!strcmp(argv[i], "--window")) {
             set_host_env("PS3_VSH_WINDOW", "1");
+        } else if (!strcmp(argv[i], "--fullscreen")) {
+            set_host_env("PS3_VSH_WINDOW", "1");
+            set_host_env("PS3_VSH_FULLSCREEN", "1");
         } else if (!strcmp(argv[i], "--vsync")) {
             set_host_env("PS3_VSH_VSYNC", "1");
         } else if (!strcmp(argv[i], "--no-vsync")) {
@@ -633,6 +639,11 @@ int main(int argc, char **argv)
             bdvd_root = argv[++i];
         } else if (!strcmp(argv[i], "--fps") || !strcmp(argv[i], "--refresh")) {
             set_host_env("PS3_VSH_REFRESH", argv[++i]);
+        } else if (!strcmp(argv[i], "--size")) {
+            set_host_env("PS3_VSH_WINDOW", "1");
+            set_host_env("PS3_VSH_WINDOW_SIZE", argv[++i]);
+        } else if (!strcmp(argv[i], "--aspect")) {
+            set_host_env("PS3_VSH_ASPECT", argv[++i]);
         } else if (!strcmp(argv[i], "--display")) {
             set_host_env("PS3_VSH_DISPLAY", argv[++i]);
         } else if (!strcmp(argv[i], "--renderer")) {

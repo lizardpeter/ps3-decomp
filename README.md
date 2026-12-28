@@ -148,15 +148,19 @@ If `libsdl2-dev` is installed (`pkg-config sdl2`), `tools/build_vsh.py` automati
 ```
 
 CLI display & performance flags (`--help` lists all options):
-- `--window` — open the interactive SDL2 window.
+- `--window` — open the interactive SDL2 window (HiDPI-aware).
+- `--size <WxH|1080p|1440p|4k|ultrawide>` — set initial PC window size (e.g. `2560x1440`, `3840x2160`, `3440x1440`).
+- `--fullscreen` — start in native borderless fullscreen.
+- `--aspect <fit|fill|stretch>` — aspect scaling mode for ultrawide / 16:10 / 4:3 displays.
 - `--fps <Hz|auto|uncapped>` (alias `--refresh`) — set target FPS / refresh rate (e.g. `60`, `120`, `144`, `240`, `30`, `auto`, or `uncapped`).
 - `--vsync` / `--no-vsync` — enable or disable VSync (Vulkan + SDL).
 - `--display <1080p|1080i|720p|480p>`, `--renderer <vulkan|software>`, `--show-fps`, `--single-ppu`.
 
 Live window hotkeys (no restart needed):
 - **`F2`**: Cycle refresh/FPS target (`Auto` → `60 Hz` → `120 Hz` → `144 Hz` → `240 Hz` → `Uncapped` → `30 Hz`)
-- **`F3`**: Toggle VSync on/off
-- **`F4`**: Toggle live FPS/Hz/VSync readout in the window title bar
+- **`F3`**: Toggle VSync on/off live (recreates Vulkan swapchain or SDL renderer)
+- **`F4`**: Toggle live FPS/Hz/VSync/Aspect readout in the window title bar
+- **`F5`**: Cycle aspect scaling mode (`Fit 16:9` → `Fill` → `Stretch`)
 - **`F11`**: Toggle borderless fullscreen
 
 Default keyboard bindings in `PS3_VSH_WINDOW=1` / `--window` mode:

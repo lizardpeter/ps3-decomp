@@ -1774,8 +1774,16 @@ static void dispatch(Dispatch *state, uint32_t address)
                     log_pacing();
                     refresh_changed = true;
                 }
-                if (display.take_toggle_vsync())
+                if (display.take_toggle_vsync()) {
+                    if (rsx->vulkan())
+                        rsx->vulkan()->set_vsync(display.vsync());
                     refresh_changed = true;
+                }
+                if (display.take_cycle_aspect()) {
+                    if (rsx->vulkan())
+                        rsx->vulkan()->set_aspect_mode(static_cast<rsx::VulkanRenderer::AspectMode>(display.aspect_mode()));
+                    refresh_changed = true;
+                }
                 const auto tnow = Clock::now();
                 if (display.show_fps_title() && (refresh_changed || tnow >= next_title)) {
                     const double secs = std::chrono::duration<double>(tnow - title_since).count();
@@ -1785,15 +1793,15 @@ static void dispatch(Dispatch *state, uint32_t address)
                         title_since = tnow;
                     }
                     next_title = tnow + std::chrono::milliseconds(500);
-                    char buf[160];
+                    char buf[192];
                     if (uncapped) {
                         std::snprintf(buf, sizeof(buf),
-                                      "PlayStation 3 4.93 XMB | %.1f fps | Uncapped | VSync %s (F2:Hz F3:VSync F11:Full)",
-                                      fps, display.vsync() ? "ON" : "OFF");
+                                      "PlayStation 3 4.93 XMB | %.1f fps | Uncapped | VSync %s | %s (F2:Hz F3:VSync F5:Aspect F11:Full)",
+                                      fps, display.vsync() ? "ON" : "OFF", display.aspect_name());
                     } else {
                         std::snprintf(buf, sizeof(buf),
-                                      "PlayStation 3 4.93 XMB | %.1f fps | %.0f Hz | VSync %s (F2:Hz F3:VSync F11:Full)",
-                                      fps, refresh_hz, display.vsync() ? "ON" : "OFF");
+                                      "PlayStation 3 4.93 XMB | %.1f fps | %.0f Hz | VSync %s | %s (F2:Hz F3:VSync F5:Aspect F11:Full)",
+                                      fps, refresh_hz, display.vsync() ? "ON" : "OFF", display.aspect_name());
                     }
                     display.set_title(buf);
                 }

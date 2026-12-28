@@ -397,6 +397,15 @@ public:
               uint32_t *pixels) override;
     void sync(guest_image *memory) override;
     uint32_t errors() const override { return errors_; }
+    void set_vsync(bool enabled) override
+    {
+        if (vsync_ == enabled)
+            return;
+        vsync_ = enabled;
+        if (swapchain_)
+            destroy_swapchain();
+    }
+    void set_aspect_mode(AspectMode mode) override { aspect_mode_ = mode; }
 
 private:
     typedef std::shared_ptr<Target> TargetPointer;
@@ -567,6 +576,8 @@ private:
     uint32_t errors_{};
     uint32_t stalls_{};
     bool trace_{};
+    bool vsync_{true};
+    AspectMode aspect_mode_{AspectMode::fit};
 
     /* Copies that read_later began, in order. */
     struct Later {
@@ -588,6 +599,18 @@ private:
 Renderer::Renderer(const VulkanWindow *window)
 {
     trace_ = std::getenv("PS3_VSH_VULKAN_TRACE") != nullptr;
+    vsync_ = true;
+    if (const char *v = std::getenv("PS3_VSH_VSYNC"); v && v[0] == '0')
+        vsync_ = false;
+    if (const char *r = std::getenv("PS3_VSH_REFRESH");
+        r && (std::strcmp(r, "0") == 0 || std::strcmp(r, "uncapped") == 0 || std::strcmp(r, "unlimited") == 0))
+        vsync_ = false;
+    if (const char *a = std::getenv("PS3_VSH_ASPECT"); a && a[0]) {
+        if (std::strcmp(a, "fill") == 0)
+            aspect_mode_ = AspectMode::fill;
+        else if (std::strcmp(a, "stretch") == 0)
+            aspect_mode_ = AspectMode::stretch;
+    }
     create_instance(window);
     create_device();
     create_layouts();
@@ -2481,12 +2504,6 @@ void Renderer::create_swapchain()
     if (limits.maxImageCount)
         images = std::min(images, limits.maxImageCount);
     VkPresentModeKHR present_mode = VK_PRESENT_MODE_FIFO_KHR;
-    bool vsync = true;
-    if (const char *v = std::getenv("PS3_VSH_VSYNC"); v && v[0] == '0')
-        vsync = false;
-    if (const char *r = std::getenv("PS3_VSH_REFRESH");
-        r && (std::strcmp(r, "0") == 0 || std::strcmp(r, "uncapped") == 0 || std::strcmp(r, "unlimited") == 0))
-        vsync = false;
     if (vk.GetPhysicalDeviceSurfacePresentModesKHR) {
         uint32_t mode_count = 0;
         vk.GetPhysicalDeviceSurfacePresentModesKHR(physical_, surface_, &mode_count, nullptr);
@@ -2496,7 +2513,7 @@ void Renderer::create_swapchain()
         const auto has_mode = [&](VkPresentModeKHR m) {
             return std::find(modes.begin(), modes.end(), m) != modes.end();
         };
-        if (!vsync) {
+        if (!vsync_) {
             if (has_mode(VK_PRESENT_MODE_IMMEDIATE_KHR))
                 present_mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
             else if (has_mode(VK_PRESENT_MODE_MAILBOX_KHR))
@@ -2553,13 +2570,32 @@ void Renderer::present(Image *source, uint32_t width, uint32_t height)
         const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vk.CmdClearColorImage(command_, screen, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
         barrier(screen, VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        /* 480p pixels are not square: every mode fills a 16:9 picture. */
-        const uint32_t wide = std::min(extent_.width, extent_.height * 16 / 9);
-        const uint32_t tall = std::min(extent_.height, extent_.width * 9 / 16);
-        const int32_t x = static_cast<int32_t>((extent_.width - wide) / 2), y = static_cast<int32_t>((extent_.height - tall) / 2);
+        /* 480p pixels are not square: every mode targets a 16:9 picture in fit/fill modes. */
+        int32_t sx0 = 0, sy0 = 0, sx1 = static_cast<int32_t>(width), sy1 = static_cast<int32_t>(height);
+        int32_t dx0 = 0, dy0 = 0, dx1 = static_cast<int32_t>(extent_.width), dy1 = static_cast<int32_t>(extent_.height);
+        if (aspect_mode_ == AspectMode::fit) {
+            const uint32_t wide = std::min(extent_.width, extent_.height * 16 / 9);
+            const uint32_t tall = std::min(extent_.height, extent_.width * 9 / 16);
+            dx0 = static_cast<int32_t>((extent_.width - wide) / 2);
+            dy0 = static_cast<int32_t>((extent_.height - tall) / 2);
+            dx1 = dx0 + static_cast<int32_t>(wide);
+            dy1 = dy0 + static_cast<int32_t>(tall);
+        } else if (aspect_mode_ == AspectMode::fill && extent_.width && extent_.height) {
+            /* Center-crop source to fill ultrawide/16:10/4:3 displays without black bars. */
+            if (static_cast<uint64_t>(extent_.width) * 9 > static_cast<uint64_t>(extent_.height) * 16) {
+                const uint32_t crop_h = std::max<uint32_t>(1, static_cast<uint32_t>(
+                    static_cast<uint64_t>(height) * extent_.height * 16 / (static_cast<uint64_t>(extent_.width) * 9)));
+                sy0 = static_cast<int32_t>((height - crop_h) / 2);
+                sy1 = sy0 + static_cast<int32_t>(crop_h);
+            } else if (static_cast<uint64_t>(extent_.width) * 9 < static_cast<uint64_t>(extent_.height) * 16) {
+                const uint32_t crop_w = std::max<uint32_t>(1, static_cast<uint32_t>(
+                    static_cast<uint64_t>(width) * extent_.width * 9 / (static_cast<uint64_t>(extent_.height) * 16)));
+                sx0 = static_cast<int32_t>((width - crop_w) / 2);
+                sx1 = sx0 + static_cast<int32_t>(crop_w);
+            }
+        }
         const VkImageSubresourceLayers layers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        const VkImageBlit blit{layers, {{0, 0, 0}, {static_cast<int32_t>(width), static_cast<int32_t>(height), 1}}, layers,
-                               {{x, y, 0}, {x + static_cast<int32_t>(wide), y + static_cast<int32_t>(tall), 1}}};
+        const VkImageBlit blit{layers, {{sx0, sy0, 0}, {sx1, sy1, 1}}, layers, {{dx0, dy0, 0}, {dx1, dy1, 1}}};
         vk.CmdBlitImage(command_, source->handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, screen,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
         barrier(screen, VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);

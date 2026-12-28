@@ -52,6 +52,11 @@ public:
     virtual void sync(guest_image *memory) = 0;
     /* Problems the validation layer reported. PS3_VSH_VULKAN_VALIDATE=1 enables it. */
     virtual uint32_t errors() const = 0;
+
+    enum class AspectMode { fit = 0, fill = 1, stretch = 2 };
+    /* Live presentation toggles (F3 = VSync, F5 = aspect scaling). */
+    virtual void set_vsync(bool enabled) = 0;
+    virtual void set_aspect_mode(AspectMode mode) = 0;
 };
 
 }
