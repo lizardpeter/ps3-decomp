@@ -177,6 +177,27 @@ bool VshDisplay::take_cycle_aspect()
     return v;
 }
 
+bool VshDisplay::take_save_config()
+{
+    const bool v = save_config_pending_;
+    save_config_pending_ = false;
+    return v;
+}
+
+bool VshDisplay::window_size(int &w, int &h) const
+{
+#ifdef PS3_VSH_SDL2
+    if (!window_)
+        return false;
+    SDL_GetWindowSize(static_cast<SDL_Window *>(window_), &w, &h);
+    return w > 0 && h > 0;
+#else
+    (void)w;
+    (void)h;
+    return false;
+#endif
+}
+
 const char *VshDisplay::aspect_name() const
 {
     static constexpr const char *names[3] = {"Fit 16:9", "Fill", "Stretch"};
@@ -243,7 +264,7 @@ bool VshDisplay::init(uint32_t width, uint32_t height, bool vulkan)
     int win_w = static_cast<int>(width), win_h = static_cast<int>(height);
     if (window_)
         SDL_GetWindowSize(static_cast<SDL_Window *>(window_), &win_w, &win_h);
-    std::printf("[DISPLAY] Live SDL2 window open (%dx%d%s, aspect=%s, vsync=%s, F2=Cycle FPS/Hz, F3=VSync, F4=FPS Title, F5=Aspect, F11=Fullscreen)\n",
+    std::printf("[DISPLAY] Live SDL2 window open (%dx%d%s, aspect=%s, vsync=%s, F2=Cycle FPS/Hz, F3=VSync, F4=FPS Title, F5=Aspect, F6=Save INI, F11=Fullscreen)\n",
                 win_w, win_h, fullscreen_ ? " fullscreen" : "", aspect_name(), vsync_ ? "on" : "off");
     std::fflush(stdout);
     return true;
@@ -335,6 +356,8 @@ bool VshDisplay::poll_input(uint16_t &btn0, uint16_t &btn2, uint16_t &btn3)
                 cycle_aspect_pending_ = true;
                 std::printf("[DISPLAY] Aspect mode: %s\n", aspect_name());
                 std::fflush(stdout);
+            } else if (ev.key.keysym.scancode == SDL_SCANCODE_F6) {
+                save_config_pending_ = true;
             } else if (ev.key.keysym.scancode == SDL_SCANCODE_F11 && window_) {
                 fullscreen_ = !fullscreen_;
                 SDL_SetWindowFullscreen(static_cast<SDL_Window *>(window_),

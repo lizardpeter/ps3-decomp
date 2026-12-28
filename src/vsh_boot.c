@@ -3,6 +3,9 @@
 #endif
 #include "guest_image.h"
 #include "vsh_aot.h"
+#ifdef PS3_VSH_AOT
+#include "vsh_config.h"
+#endif
 #include "vsh_entry.h"
 
 #include <inttypes.h>
@@ -561,10 +564,36 @@ static void set_host_env(const char *name, const char *value)
 #endif
 }
 
+static void set_host_env_default(const char *name, const char *value)
+{
+    if (!getenv(name))
+        set_host_env(name, value);
+}
+
+static void copy_cfg_field(char *dst, size_t dst_size, const char *src)
+{
+    if (!dst || dst_size == 0)
+        return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t len = strlen(src);
+    if (len >= dst_size)
+        len = dst_size - 1;
+    memcpy(dst, src, len);
+    dst[len] = '\0';
+}
+
 static void print_usage(FILE *out, const char *prog)
 {
     fprintf(out,
-            "Usage: %s path/to/vsh.elf [options]\n"
+            "Usage: %s [path/to/vsh.elf] [options]\n"
+            "\n"
+            "Config (auto-loads ps3-vsh.ini if present):\n"
+            "  --config FILE             Load/save settings from FILE (default: ps3-vsh.ini)\n"
+            "  --save-config             Save effective settings to the config file\n"
+            "  --no-config               Ignore ps3-vsh.ini for this run\n"
             "\n"
             "Mounts:\n"
             "  --dev-flash DIR           /dev_flash (read-only)\n"
@@ -587,13 +616,14 @@ static void print_usage(FILE *out, const char *prog)
             "  --single-ppu              Disable multi-core parallel PPU execution\n"
             "  -h, --help                Show this help\n"
             "\n"
-            "Window hotkeys: F2=Cycle FPS/Hz  F3=VSync  F4=FPS Title  F5=Aspect  F11=Fullscreen\n",
+            "Window hotkeys: F2=Cycle FPS/Hz  F3=VSync  F4=FPS Title  F5=Aspect  F6=Save INI  F11=Fullscreen\n",
             prog);
 }
 #endif
 
 int main(int argc, char **argv)
 {
+    const char *vsh_path = NULL;
     const char *flash_root = NULL;
     const char *flash2_root = NULL;
     const char *flash3_root = NULL;
@@ -601,58 +631,172 @@ int main(int argc, char **argv)
     const char *usb0_root = NULL;
     const char *bdvd_root = NULL;
 #ifdef PS3_VSH_AOT
-    if (argc >= 2 && (!strcmp(argv[1], "-h") || !strcmp(argv[1], "--help"))) {
-        print_usage(stdout, argv[0]);
-        return 0;
-    }
-    bool valid = argc >= 2;
-    for (int i = 2; valid && i < argc; ++i) {
+    struct vsh_config *cfg = vsh_config_active();
+    vsh_config_init(cfg);
+
+    const char *config_path = getenv("PS3_VSH_CONFIG");
+    if (!config_path || !config_path[0])
+        config_path = "ps3-vsh.ini";
+    bool use_config = true;
+    bool save_config = false;
+
+    /* Pass 1: handle -h/--help and config file location flags before loading INI. */
+    for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             print_usage(stdout, argv[0]);
             return 0;
+        } else if (!strcmp(argv[i], "--no-config")) {
+            use_config = false;
+        } else if (!strcmp(argv[i], "--save-config")) {
+            save_config = true;
+        } else if (!strcmp(argv[i], "--config")) {
+            if (i + 1 >= argc) {
+                print_usage(stderr, argv[0]);
+                return 2;
+            }
+            config_path = argv[++i];
+        }
+    }
+    copy_cfg_field(cfg->config_path, sizeof(cfg->config_path), config_path);
+
+    if (use_config && vsh_config_load(cfg, config_path)) {
+        printf("[CONFIG] Loaded %s\n", config_path);
+        /* Apply INI values as defaults (existing env vars still take precedence). */
+        if (cfg->window == 1)
+            set_host_env_default("PS3_VSH_WINDOW", "1");
+        else if (cfg->window == 0)
+            set_host_env_default("PS3_VSH_WINDOW", "0");
+        if (cfg->size[0])
+            set_host_env_default("PS3_VSH_WINDOW_SIZE", cfg->size);
+        if (cfg->fullscreen == 1) {
+            set_host_env_default("PS3_VSH_WINDOW", "1");
+            set_host_env_default("PS3_VSH_FULLSCREEN", "1");
+        } else if (cfg->fullscreen == 0) {
+            set_host_env_default("PS3_VSH_FULLSCREEN", "0");
+        }
+        if (cfg->aspect[0])
+            set_host_env_default("PS3_VSH_ASPECT", cfg->aspect);
+        if (cfg->fps[0])
+            set_host_env_default("PS3_VSH_REFRESH", cfg->fps);
+        if (cfg->vsync == 1)
+            set_host_env_default("PS3_VSH_VSYNC", "1");
+        else if (cfg->vsync == 0)
+            set_host_env_default("PS3_VSH_VSYNC", "0");
+        if (cfg->display[0])
+            set_host_env_default("PS3_VSH_DISPLAY", cfg->display);
+        if (cfg->renderer[0])
+            set_host_env_default("PS3_VSH_RENDERER", cfg->renderer);
+        if (cfg->show_fps == 1)
+            set_host_env_default("PS3_VSH_FPS", "1");
+        else if (cfg->show_fps == 0)
+            set_host_env_default("PS3_VSH_FPS", "0");
+        if (cfg->parallel_ppu == 0)
+            set_host_env_default("PS3_VSH_PARALLEL_PPU", "0");
+        else if (cfg->parallel_ppu == 1)
+            set_host_env_default("PS3_VSH_PARALLEL_PPU", "1");
+    }
+
+    /* Pass 2: apply CLI arguments (CLI always overrides INI and env vars). */
+    bool valid = true;
+    for (int i = 1; valid && i < argc; ++i) {
+        if (!strcmp(argv[i], "--no-config") || !strcmp(argv[i], "--save-config")) {
+            continue;
+        } else if (!strcmp(argv[i], "--config")) {
+            ++i;
+            continue;
         } else if (!strcmp(argv[i], "--window")) {
+            cfg->window = 1;
             set_host_env("PS3_VSH_WINDOW", "1");
         } else if (!strcmp(argv[i], "--fullscreen")) {
+            cfg->window = 1;
+            cfg->fullscreen = 1;
             set_host_env("PS3_VSH_WINDOW", "1");
             set_host_env("PS3_VSH_FULLSCREEN", "1");
         } else if (!strcmp(argv[i], "--vsync")) {
+            cfg->vsync = 1;
             set_host_env("PS3_VSH_VSYNC", "1");
         } else if (!strcmp(argv[i], "--no-vsync")) {
+            cfg->vsync = 0;
             set_host_env("PS3_VSH_VSYNC", "0");
         } else if (!strcmp(argv[i], "--show-fps")) {
+            cfg->show_fps = 1;
             set_host_env("PS3_VSH_FPS", "1");
         } else if (!strcmp(argv[i], "--single-ppu")) {
+            cfg->parallel_ppu = 0;
             set_host_env("PS3_VSH_PARALLEL_PPU", "0");
+        } else if (argv[i][0] != '-' && !vsh_path) {
+            vsh_path = argv[i];
+            copy_cfg_field(cfg->vsh_path, sizeof(cfg->vsh_path), vsh_path);
         } else if (i + 1 >= argc) {
             valid = false;
-        } else if (!flash_root && !strcmp(argv[i], "--dev-flash")) {
+        } else if (!strcmp(argv[i], "--dev-flash")) {
             flash_root = argv[++i];
-        } else if (!flash2_root && !strcmp(argv[i], "--dev-flash2")) {
+            copy_cfg_field(cfg->dev_flash, sizeof(cfg->dev_flash), flash_root);
+        } else if (!strcmp(argv[i], "--dev-flash2")) {
             flash2_root = argv[++i];
-        } else if (!flash3_root && !strcmp(argv[i], "--dev-flash3")) {
+            copy_cfg_field(cfg->dev_flash2, sizeof(cfg->dev_flash2), flash2_root);
+        } else if (!strcmp(argv[i], "--dev-flash3")) {
             flash3_root = argv[++i];
-        } else if (!hdd0_root && !strcmp(argv[i], "--dev-hdd0")) {
+            copy_cfg_field(cfg->dev_flash3, sizeof(cfg->dev_flash3), flash3_root);
+        } else if (!strcmp(argv[i], "--dev-hdd0")) {
             hdd0_root = argv[++i];
-        } else if (!usb0_root && !strcmp(argv[i], "--dev-usb0")) {
+            copy_cfg_field(cfg->dev_hdd0, sizeof(cfg->dev_hdd0), hdd0_root);
+        } else if (!strcmp(argv[i], "--dev-usb0")) {
             usb0_root = argv[++i];
-        } else if (!bdvd_root && !strcmp(argv[i], "--dev-bdvd")) {
+            copy_cfg_field(cfg->dev_usb0, sizeof(cfg->dev_usb0), usb0_root);
+        } else if (!strcmp(argv[i], "--dev-bdvd")) {
             bdvd_root = argv[++i];
+            copy_cfg_field(cfg->dev_bdvd, sizeof(cfg->dev_bdvd), bdvd_root);
         } else if (!strcmp(argv[i], "--fps") || !strcmp(argv[i], "--refresh")) {
-            set_host_env("PS3_VSH_REFRESH", argv[++i]);
+            const char *v = argv[++i];
+            copy_cfg_field(cfg->fps, sizeof(cfg->fps), v);
+            set_host_env("PS3_VSH_REFRESH", v);
         } else if (!strcmp(argv[i], "--size")) {
+            const char *v = argv[++i];
+            cfg->window = 1;
+            copy_cfg_field(cfg->size, sizeof(cfg->size), v);
             set_host_env("PS3_VSH_WINDOW", "1");
-            set_host_env("PS3_VSH_WINDOW_SIZE", argv[++i]);
+            set_host_env("PS3_VSH_WINDOW_SIZE", v);
         } else if (!strcmp(argv[i], "--aspect")) {
-            set_host_env("PS3_VSH_ASPECT", argv[++i]);
+            const char *v = argv[++i];
+            copy_cfg_field(cfg->aspect, sizeof(cfg->aspect), v);
+            set_host_env("PS3_VSH_ASPECT", v);
         } else if (!strcmp(argv[i], "--display")) {
-            set_host_env("PS3_VSH_DISPLAY", argv[++i]);
+            const char *v = argv[++i];
+            copy_cfg_field(cfg->display, sizeof(cfg->display), v);
+            set_host_env("PS3_VSH_DISPLAY", v);
         } else if (!strcmp(argv[i], "--renderer")) {
-            set_host_env("PS3_VSH_RENDERER", argv[++i]);
+            const char *v = argv[++i];
+            copy_cfg_field(cfg->renderer, sizeof(cfg->renderer), v);
+            set_host_env("PS3_VSH_RENDERER", v);
         } else {
             valid = false;
         }
     }
-    if (!valid) {
+
+    if (!vsh_path && cfg->vsh_path[0])
+        vsh_path = cfg->vsh_path;
+    if (!flash_root && cfg->dev_flash[0])
+        flash_root = cfg->dev_flash;
+    if (!flash2_root && cfg->dev_flash2[0])
+        flash2_root = cfg->dev_flash2;
+    if (!flash3_root && cfg->dev_flash3[0])
+        flash3_root = cfg->dev_flash3;
+    if (!hdd0_root && cfg->dev_hdd0[0])
+        hdd0_root = cfg->dev_hdd0;
+    if (!usb0_root && cfg->dev_usb0[0])
+        usb0_root = cfg->dev_usb0;
+    if (!bdvd_root && cfg->dev_bdvd[0])
+        bdvd_root = cfg->dev_bdvd;
+
+    if (save_config && valid) {
+        if (vsh_config_save(cfg, cfg->config_path))
+            printf("[CONFIG] Saved %s\n", cfg->config_path);
+        else
+            fprintf(stderr, "[CONFIG] Could not write %s\n", cfg->config_path);
+    }
+
+    if (!valid || !vsh_path) {
         print_usage(stderr, argv[0]);
 #else
     if (argc != 2) {
@@ -660,12 +804,15 @@ int main(int argc, char **argv)
 #endif
         return 2;
     }
+#ifndef PS3_VSH_AOT
+    vsh_path = argv[1];
+#endif
 #ifdef PS3_VSH_AOT
     vsh_aot_command_line(argv);
 #endif
     struct guest_image memory = {0};
-    if (!guest_load_vsh(&memory, argv[1])) {
-        fprintf(stderr, "Could not load a matching retail 4.93 VSH ELF: %s\n", argv[1]);
+    if (!guest_load_vsh(&memory, vsh_path)) {
+        fprintf(stderr, "Could not load a matching retail 4.93 VSH ELF: %s\n", vsh_path);
         return 1;
     }
     const bool success = run_vsh(&memory, flash_root, flash2_root, flash3_root,

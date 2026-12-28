@@ -1,5 +1,6 @@
 /work/
 *.PUP
 __pycache__/
+ps3-vsh.ini
 
 !/firmware/PS3UPDAT.PUP

@@ -155,12 +155,14 @@ CLI display & performance flags (`--help` lists all options):
 - `--fps <Hz|auto|uncapped>` (alias `--refresh`) — set target FPS / refresh rate (e.g. `60`, `120`, `144`, `240`, `30`, `auto`, or `uncapped`).
 - `--vsync` / `--no-vsync` — enable or disable VSync (Vulkan + SDL).
 - `--display <1080p|1080i|720p|480p>`, `--renderer <vulkan|software>`, `--show-fps`, `--single-ppu`.
+- `--config <FILE>`, `--save-config`, `--no-config` — load/save persistent settings in `ps3-vsh.ini` (auto-loaded from the current directory if present; once `vsh` and mounts are saved, you can launch with `./work/vsh-aot/ps3-vsh-boot` and zero arguments).
 
 Live window hotkeys (no restart needed):
 - **`F2`**: Cycle refresh/FPS target (`Auto` → `60 Hz` → `120 Hz` → `144 Hz` → `240 Hz` → `Uncapped` → `30 Hz`)
 - **`F3`**: Toggle VSync on/off live (recreates Vulkan swapchain or SDL renderer)
 - **`F4`**: Toggle live FPS/Hz/VSync/Aspect readout in the window title bar
 - **`F5`**: Cycle aspect scaling mode (`Fit 16:9` → `Fill` → `Stretch`)
+- **`F6`**: Save current display settings (size, fullscreen, aspect, FPS/Hz, VSync) and mounts to `ps3-vsh.ini`
 - **`F11`**: Toggle borderless fullscreen
 
 Default keyboard bindings in `PS3_VSH_WINDOW=1` / `--window` mode:

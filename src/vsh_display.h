@@ -34,11 +34,14 @@ public:
        Returns false if the user closed the window. */
     bool poll_input(uint16_t &btn0, uint16_t &btn2, uint16_t &btn3);
 
-    /* Live hotkey triggers (F2 = cycle refresh, F3 = toggle vsync, F4 = title FPS, F5 = cycle aspect). */
+    /* Live hotkey triggers (F2 = cycle refresh, F3 = toggle vsync, F4 = title FPS, F5 = cycle aspect, F6 = save INI). */
     bool take_cycle_refresh();
     bool take_toggle_vsync();
     bool take_cycle_aspect();
+    bool take_save_config();
     bool vsync() const { return vsync_; }
+    bool fullscreen() const { return fullscreen_; }
+    bool window_size(int &w, int &h) const;
     int aspect_mode() const { return aspect_mode_; } /* 0=fit, 1=fill, 2=stretch */
     const char *aspect_name() const;
     bool show_fps_title() const { return show_fps_title_; }
@@ -55,6 +58,7 @@ private:
     bool cycle_refresh_pending_{};
     bool toggle_vsync_pending_{};
     bool cycle_aspect_pending_{};
+    bool save_config_pending_{};
     int aspect_mode_{0};
     uint32_t tex_w_{};
     uint32_t tex_h_{};

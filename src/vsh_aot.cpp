@@ -12,6 +12,7 @@
 #include "vsh_spu.h"
 #include "spu_native.h"
 #include "vsh_display.h"
+#include "vsh_config.h"
 #include "guest_fault.h"
 #include "ppu_recomp_base.h"
 #include "processor_use.h"
@@ -1783,6 +1784,31 @@ static void dispatch(Dispatch *state, uint32_t address)
                     if (rsx->vulkan())
                         rsx->vulkan()->set_aspect_mode(static_cast<rsx::VulkanRenderer::AspectMode>(display.aspect_mode()));
                     refresh_changed = true;
+                }
+                if (display.take_save_config()) {
+                    struct vsh_config *cfg = vsh_config_active();
+                    cfg->window = 1;
+                    cfg->fullscreen = display.fullscreen() ? 1 : 0;
+                    cfg->vsync = display.vsync() ? 1 : 0;
+                    static constexpr const char *aspect_keys[3] = {"fit", "fill", "stretch"};
+                    const int am = display.aspect_mode();
+                    std::snprintf(cfg->aspect, sizeof(cfg->aspect), "%s",
+                                  aspect_keys[am >= 0 && am < 3 ? am : 0]);
+                    if (uncapped)
+                        std::snprintf(cfg->fps, sizeof(cfg->fps), "uncapped");
+                    else if (preset_index == 0)
+                        std::snprintf(cfg->fps, sizeof(cfg->fps), "auto");
+                    else
+                        std::snprintf(cfg->fps, sizeof(cfg->fps), "%.0f", refresh_hz);
+                    int win_w = 0, win_h = 0;
+                    if (!display.fullscreen() && display.window_size(win_w, win_h))
+                        std::snprintf(cfg->size, sizeof(cfg->size), "%dx%d", win_w, win_h);
+                    const char *path = cfg->config_path[0] ? cfg->config_path : "ps3-vsh.ini";
+                    if (vsh_config_save(cfg, path))
+                        std::printf("[CONFIG] Saved live settings to %s\n", path);
+                    else
+                        std::fprintf(stderr, "[CONFIG] Could not write %s\n", path);
+                    std::fflush(stdout);
                 }
                 const auto tnow = Clock::now();
                 if (display.show_fps_title() && (refresh_changed || tnow >= next_title)) {

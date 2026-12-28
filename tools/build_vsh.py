@@ -56,7 +56,7 @@ def main():
     objdir = output / "obj"
     objdir.mkdir(exist_ok=True)
     objects = []
-    for name in ("guest_image", "lv2_boot", "vsh_entry", "vsh_boot"):
+    for name in ("guest_image", "lv2_boot", "vsh_entry", "vsh_boot", "vsh_config"):
         source = ROOT / "src" / f"{name}.c"
         obj = objdir / f"{name}.o"
         subprocess.run([
