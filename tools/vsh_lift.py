@@ -1272,9 +1272,9 @@ def jtable_targets(image, bctr_addr):
     if not any(start <= base and base + 4 <= end for start, end in image.executable_sections):
         return []
     first_rel, = struct.unpack(">i", image.read(base, 4))
-    if first_rel == 0 or not (-0x10000 < first_rel < 0x10000) or first_rel % 4:
+    if first_rel == 0 or not (-0x40000 < first_rel < 0x40000) or first_rel % 4:
         return []
-    min_fwd = base + first_rel if first_rel > 0 else base + 0x1000
+    min_fwd = base + first_rel if first_rel > 0 else base + 0x40000
     targets = set()
     off = 0
     while base + off < min_fwd:
@@ -1282,7 +1282,7 @@ def jtable_targets(image, bctr_addr):
                    for start, end in image.executable_sections):
             break
         rel, = struct.unpack(">i", image.read(base + off, 4))
-        if rel == 0 or not (-0x10000 < rel < 0x10000) or rel % 4:
+        if rel == 0 or not (-0x40000 < rel < 0x40000) or rel % 4:
             break
         t = base + rel
         if not any(start <= t and t + 4 <= end for start, end in image.executable_sections):
