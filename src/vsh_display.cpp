@@ -91,7 +91,14 @@ bool VshDisplay::use_software()
         return false;
     }
     auto *win = static_cast<SDL_Window *>(window_);
-    auto *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    bool vsync = true;
+    if (const char *v = std::getenv("PS3_VSH_VSYNC"); v && v[0] == '0')
+        vsync = false;
+    if (const char *r = std::getenv("PS3_VSH_REFRESH");
+        r && (std::strcmp(r, "0") == 0 || std::strcmp(r, "uncapped") == 0 || std::strcmp(r, "unlimited") == 0))
+        vsync = false;
+    const uint32_t ren_flags = SDL_RENDERER_ACCELERATED | (vsync ? SDL_RENDERER_PRESENTVSYNC : 0u);
+    auto *ren = SDL_CreateRenderer(win, -1, ren_flags);
     if (!ren)
         ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     if (!ren) {
@@ -106,6 +113,22 @@ bool VshDisplay::use_software()
 #else
     return false;
 #endif
+}
+
+double VshDisplay::refresh_rate() const
+{
+#ifdef PS3_VSH_SDL2
+    if (!window_)
+        return 0.0;
+    auto *win = static_cast<SDL_Window *>(window_);
+    int idx = SDL_GetWindowDisplayIndex(win);
+    if (idx < 0)
+        idx = 0;
+    SDL_DisplayMode mode{};
+    if (SDL_GetCurrentDisplayMode(idx, &mode) == 0 && mode.refresh_rate > 0)
+        return static_cast<double>(mode.refresh_rate);
+#endif
+    return 0.0;
 }
 
 bool VshDisplay::init(uint32_t width, uint32_t height, bool vulkan)

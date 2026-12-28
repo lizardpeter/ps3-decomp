@@ -44,7 +44,7 @@ namespace {
     X(GetPhysicalDeviceFormatProperties) X(EnumerateDeviceExtensionProperties) X(CreateDevice) X(GetDeviceProcAddr)
 #define SURFACE_FUNCTIONS(X) \
     X(GetPhysicalDeviceSurfaceSupportKHR) X(GetPhysicalDeviceSurfaceCapabilitiesKHR) \
-    X(GetPhysicalDeviceSurfaceFormatsKHR) X(DestroySurfaceKHR)
+    X(GetPhysicalDeviceSurfaceFormatsKHR) X(GetPhysicalDeviceSurfacePresentModesKHR) X(DestroySurfaceKHR)
 #define SWAPCHAIN_FUNCTIONS(X) \
     X(CreateSwapchainKHR) X(DestroySwapchainKHR) X(GetSwapchainImagesKHR) X(AcquireNextImageKHR) X(QueuePresentKHR)
 #define DEVICE_FUNCTIONS(X) \
@@ -2480,10 +2480,35 @@ void Renderer::create_swapchain()
     uint32_t images = limits.minImageCount + 1;
     if (limits.maxImageCount)
         images = std::min(images, limits.maxImageCount);
+    VkPresentModeKHR present_mode = VK_PRESENT_MODE_FIFO_KHR;
+    bool vsync = true;
+    if (const char *v = std::getenv("PS3_VSH_VSYNC"); v && v[0] == '0')
+        vsync = false;
+    if (const char *r = std::getenv("PS3_VSH_REFRESH");
+        r && (std::strcmp(r, "0") == 0 || std::strcmp(r, "uncapped") == 0 || std::strcmp(r, "unlimited") == 0))
+        vsync = false;
+    if (vk.GetPhysicalDeviceSurfacePresentModesKHR) {
+        uint32_t mode_count = 0;
+        vk.GetPhysicalDeviceSurfacePresentModesKHR(physical_, surface_, &mode_count, nullptr);
+        std::vector<VkPresentModeKHR> modes(mode_count);
+        if (mode_count)
+            vk.GetPhysicalDeviceSurfacePresentModesKHR(physical_, surface_, &mode_count, modes.data());
+        const auto has_mode = [&](VkPresentModeKHR m) {
+            return std::find(modes.begin(), modes.end(), m) != modes.end();
+        };
+        if (!vsync) {
+            if (has_mode(VK_PRESENT_MODE_IMMEDIATE_KHR))
+                present_mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+            else if (has_mode(VK_PRESENT_MODE_MAILBOX_KHR))
+                present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
+        } else if (has_mode(VK_PRESENT_MODE_MAILBOX_KHR)) {
+            present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
+        }
+    }
     const VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, nullptr, 0, surface_, images,
                                         format.format, format.colorSpace, extent_, 1, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                                         VK_SHARING_MODE_EXCLUSIVE, 0, nullptr, limits.currentTransform,
-                                        VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_PRESENT_MODE_FIFO_KHR, VK_TRUE, {}};
+                                        VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, present_mode, VK_TRUE, {}};
     check(vk.CreateSwapchainKHR(device_, &info, nullptr, &swapchain_), "vkCreateSwapchainKHR");
     vk.GetSwapchainImagesKHR(device_, swapchain_, &count, nullptr);
     swap_images_.resize(count);

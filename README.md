@@ -157,6 +157,8 @@ Default keyboard bindings in `PS3_VSH_WINDOW=1` mode:
 
 Useful headless / debugging environment variables:
 - `PS3_VSH_RENDERER=software` — draw on the CPU instead of with Vulkan.
+- `PS3_VSH_REFRESH=<Hz|auto|uncapped>` — set display/vblank refresh pacing (`auto` matches the host monitor when a window is open or 59.94 Hz headless; e.g. `120`, `144`, `240`, `30`, or `uncapped`/`0` for unlocked FPS).
+- `PS3_VSH_VSYNC=0` — disable vsync in both Vulkan (`IMMEDIATE`/`MAILBOX`) and SDL software present.
 - `PS3_VSH_PARALLEL_PPU=0` — disable multi-core parallel PPU execution (enabled by default) and serialize PPU threads under the single execution lock.
 - `PS3_VSH_FPS=1` — log the frame rate, the queued sound and the dropouts every two seconds. `[USE]` lines show the processor use of the busiest threads.
 - `PS3_VSH_AUDIO=shared|exclusive|off` — see [Sound](#sound). `PS3_VSH_AUDIO_CAPTURE=<FILE>` records what VSH plays to a WAV file.

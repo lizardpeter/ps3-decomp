@@ -1716,9 +1716,35 @@ static void dispatch(Dispatch *state, uint32_t address)
             if (uint8_t *data = guest_span_shared(state->memory, address, 4, true))
                 std::memcpy(data, &word, 4);
         };
-        /* The display runs at 59.94 Hz no matter how long the RSX and the PPU take. */
-        constexpr auto vblank_period = std::chrono::nanoseconds(16683333);
+        /* Display / vblank pacing:
+         * - PS3_VSH_REFRESH=uncapped|unlimited|0 -> no vblank sleep cap (delivers flips immediately)
+         * - PS3_VSH_REFRESH=<Hz>                 -> target refresh rate in Hz (10..1000)
+         * - PS3_VSH_REFRESH=auto (default)       -> matches host monitor refresh rate when a window is open,
+         *                                           or 59.94 Hz when headless. */
+        bool uncapped = false;
+        double refresh_hz = display.active() ? display.refresh_rate() : 0.0;
+        if (refresh_hz <= 0.0)
+            refresh_hz = 60000.0 / 1001.0; /* 59.94 Hz default */
+        if (const char *env = std::getenv("PS3_VSH_REFRESH"); env && env[0]) {
+            if (std::strcmp(env, "0") == 0 || std::strcmp(env, "uncapped") == 0 || std::strcmp(env, "unlimited") == 0) {
+                uncapped = true;
+            } else if (std::strcmp(env, "auto") != 0 && std::strcmp(env, "host") != 0) {
+                char *endp = nullptr;
+                const double parsed = std::strtod(env, &endp);
+                if (endp != env && parsed >= 10.0 && parsed <= 1000.0)
+                    refresh_hz = parsed;
+            }
+        }
+        const auto vblank_period = uncapped
+            ? std::chrono::milliseconds(1)
+            : std::chrono::nanoseconds(static_cast<int64_t>(1e9 / refresh_hz + 0.5));
+        if (uncapped)
+            std::puts("[DISPLAY] Refresh pacing: uncapped (no vblank cap)");
+        else
+            std::printf("[DISPLAY] Refresh pacing: %.2f Hz (period %.3f ms)\n",
+                        refresh_hz, static_cast<double>(vblank_period.count()) / 1e6);
         auto next_vblank = Clock::now() + vblank_period;
+        auto next_heartbeat = Clock::now() + std::chrono::seconds(2);
         uint32_t flipped_heads = 0; /* not yet reported */
         while (true) {
             std::unique_lock lock(state->execution.mutex());
@@ -1728,17 +1754,20 @@ static void dispatch(Dispatch *state, uint32_t address)
                     && guest_read(state->memory, put, 4) != guest_read(state->memory, put + 4, 4));
             };
             /* An SPU can move the pointer or release a stalled FIFO without a kick, so look again after 1 ms. */
-            const auto until = std::min(next_vblank, Clock::now() + std::chrono::milliseconds(1));
-            if (fifo_stalled)
-                state->rsx_kick.wait_until(lock, until);
-            else
-                state->rsx_kick.wait_until(lock, until, fifo_waiting);
+            const auto idle_wake = Clock::now() + std::chrono::milliseconds(1);
+            const auto until = std::min(next_vblank, idle_wake);
+            if (!(uncapped && flipped_heads)) {
+                if (fifo_stalled)
+                    state->rsx_kick.wait_until(lock, until);
+                else
+                    state->rsx_kick.wait_until(lock, until, fifo_waiting);
+            }
             if (state->shutting_down)
                 break;
             const auto now = Clock::now();
-            const bool tick = now >= next_vblank;
+            const bool tick = (uncapped && flipped_heads) || (now >= next_vblank);
             if (tick) {
-                next_vblank += vblank_period;
+                next_vblank = uncapped ? (now + vblank_period) : (next_vblank + vblank_period);
                 if (next_vblank < now)
                     next_vblank = now + vblank_period; /* do not make up for missed ones */
             }
@@ -1954,7 +1983,7 @@ static void dispatch(Dispatch *state, uint32_t address)
                 if (state->shutting_down)
                     break;
             }
-            if (!tick)
+            if (!tick && !(uncapped && flipped_heads))
                 continue;
             ++vblank;
             if (drv && guest_span(state->memory, drv + 0x1040, 0x40, true)) {
@@ -1979,7 +2008,8 @@ static void dispatch(Dispatch *state, uint32_t address)
                 else
                     pending.back().data2 |= intr_bits;
             }
-            if ((vblank % 120) == 60) {
+            if (now >= next_heartbeat) {
+                next_heartbeat = now + std::chrono::seconds(2);
                 std::printf("[HEARTBEAT vblank=%" PRIu64 " flips=%u] main waiting=%d wait_id=0x%08" PRIx32 " cia=0x%08" PRIx64 " lr=0x%08" PRIx64 "\n",
                             vblank, flip_count, static_cast<int>(state->main.waiting), state->main.wait_id,
                             state->main.cpu.cia, state->main.cpu.lr);

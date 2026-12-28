@@ -24,6 +24,8 @@ public:
     /* Give up on Vulkan and prepare for present(). */
     bool use_software();
     bool active() const { return active_; }
+    /* Native refresh rate (Hz) of the display holding the window, or 0 if unavailable. */
+    double refresh_rate() const;
 
     /* Present an ARGB8888 framebuffer to the window. */
     void present(const uint32_t *argb, uint32_t width, uint32_t height);
